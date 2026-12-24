@@ -26,17 +26,9 @@
 #include "tmt.h"
 
 /* Default terminal size */
-#if SCREEN_MINDSET      /* fit on 320x200 */
-#define STDCOL 52
-#else
 #define STDCOL 80
-#endif
 #if ELKS
-#if SCREEN_MINDSET
-#define STDROW 13
-#else
 #define STDROW 25
-#endif
 #define KBDBUF 1024
 #else
 #define STDROW 50
@@ -64,6 +56,7 @@ static GR_FONT_INFO fi;
 
 static GR_GC_INFO gi;
 static GR_BOOL havefocus = GR_FALSE;
+static GR_BOOL offscreen = GR_FALSE;    /* window extends below the screen */
 static GR_BOOL cursor_visible = GR_FALSE;
 static pid_t pid;
 static int termfd;
@@ -200,6 +193,52 @@ draw_cell(int x, int y, wchar_t ch, TMTATTRS attrs)
     }
 }
 
+/* Draw cells of one row that have the same attributes, text holds ASCII */
+static void
+draw_run(int x, int y, char *text, int len, TMTATTRS attrs)
+{
+    GR_COLOR fg, bg;
+    int fg_idx, bg_idx, n;
+
+    /* Handle default colors */
+    fg_idx = (attrs.fg == TMT_COLOR_DEFAULT) ? 16 : (attrs.fg & 15);
+    bg_idx = (attrs.bg == TMT_COLOR_DEFAULT) ? 17 : (attrs.bg & 15);
+
+    fg = tmt_colors[fg_idx];
+    bg = tmt_colors[bg_idx];
+
+    /* Handle reverse */
+    if (attrs.reverse) {
+        GR_COLOR tmp = fg;
+        fg = bg;
+        bg = tmp;
+    }
+
+    /* Handle invisible */
+    if (attrs.invisible)
+        fg = bg;
+
+    /* Text with its background, but the spaces at the end are filled */
+    for (n = len; n > 0 && text[n - 1] == ' '; n--)
+        continue;
+    if (n) {
+        GrSetGCForeground(gc1, fg);
+        GrSetGCBackground(gc1, bg);
+        GrText(w1, gc1, x * fonw, y * fonh, text, n, GR_TFTOP);
+    }
+    if (n < len) {
+        GrSetGCForeground(gc1, bg);
+        GrFillRect(w1, gc1, (x + n) * fonw, y * fonh, (len - n) * fonw, fonh);
+    }
+
+    /* Handle underline */
+    if (attrs.underline) {
+        GrSetGCForeground(gc1, fg);
+        GrLine(w1, gc1, x * fonw, (y + 1) * fonh - 1,
+               (x + len) * fonw - 1, (y + 1) * fonh - 1);
+    }
+}
+
 /* Draw dirty region of screen */
 static void
 draw_screen(void)
@@ -207,23 +246,72 @@ draw_screen(void)
     const TMTSCREEN *screen = tmt_screen(vt);
     const TMTUPDATE *update = &screen->update;
     const TMTCURSOR *cursor = tmt_cursor(vt);
+    static char text[STDCOL];
 
     if (!update->dirty)
         return;
 
     /* Draw dirty region */
     for (size_t y = update->y; y < update->h && y < screen->nline; y++) {
-        for (size_t x = update->x; x < update->w && x < screen->ncol; x++) {
+        size_t x = update->x;
+        size_t end = update->w < screen->ncol ? update->w : screen->ncol;
+
+        /* If we redraw the cursor cell, reset cursor state */
+        if (cursor_visible && y == cursor->r && cursor->c >= x && cursor->c < end)
+            cursor_visible = GR_FALSE;
+
+        while (x < end) {
             TMTCHAR *ch = &screen->lines[y]->chars[x];
-            draw_cell(x, y, ch->c, ch->a);
-            /* If we redrew the cursor cell, reset cursor state */
-            if (cursor_visible && x == cursor->c && y == cursor->r) {
-                cursor_visible = GR_FALSE;
+            int n = 0;
+
+            while (x + n < end && n < STDCOL && ch[n].c < 0x80 &&
+                   !memcmp(&ch[n].a, &ch->a, sizeof(ch->a))) {
+                text[n] = (ch[n].c == TMT_INVALID_CHAR) ? ' ' : ch[n].c;
+                n++;
             }
+            if (n)
+                draw_run(x, y, text, n, ch->a);
+            else {
+                draw_cell(x, y, ch->c, ch->a);
+                n = 1;
+            }
+            x += n;
         }
     }
 
     tmt_clean(vt);
+}
+
+/* See if the window extends below the screen, positions are relative to parents */
+static void
+check_offscreen(void)
+{
+    GR_WINDOW_INFO info;
+    GR_WINDOW_ID wid = w1;
+    int bottom = tmt_screen(vt)->nline * fonh;
+
+    while (wid && wid != GR_ROOT_WINDOW_ID) {
+        GrGetWindowInfo(wid, &info);
+        bottom += info.y;
+        wid = info.parent;
+    }
+    offscreen = bottom > si.rows;
+}
+
+/* Move lines up on the screen, before they move in tmt's buffer */
+static void
+scroll_up(const TMTUPDATE *up)
+{
+    int n = up->w;
+
+    /* rows covered by another window or below the screen can't be copied */
+    if (!havefocus || offscreen) {
+        tmt_dirty(vt, 0, up->y, tmt_screen(vt)->ncol, up->h - up->y);
+        return;
+    }
+    draw_screen();
+    GrCopyArea(w1, gc1, 0, up->y * fonh, tmt_screen(vt)->ncol * fonw,
+               (up->h - up->y - n) * fonh, w1, 0, (up->y + n) * fonh, MWROP_COPY);
 }
 
 /* Draw cursor */
@@ -275,6 +363,10 @@ tmt_callback(tmt_msg_t m, TMT *v, const void *a, void *p)
     case TMT_MSG_MOVED:
         /* Cursor moved - redraw old and new positions */
         draw_screen();
+        break;
+
+    case TMT_MSG_SCROLLUP:
+        scroll_up(a);
         break;
 
     case TMT_MSG_ANSWER:
@@ -397,6 +489,9 @@ term(void)
         case GR_EVENT_TYPE_UPDATE:
             if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                 hide_cursor();
+            else if (wevent.update.utype == GR_UPDATE_MAP ||
+                     wevent.update.utype == GR_UPDATE_MOVE)
+                check_offscreen();
             break;
 
         case GR_EVENT_TYPE_EXPOSURE:
@@ -405,7 +500,7 @@ term(void)
                 gotexpose = GR_TRUE;
             } else {
                 /* Redraw entire screen from tmt buffer */
-                tmt_dirty(vt, 0, 0, STDCOL, STDROW);
+                tmt_dirty(vt, 0, 0, tmt_screen(vt)->ncol, tmt_screen(vt)->nline);
                 draw_screen();
                 if (havefocus)
                     draw_cursor();
@@ -493,14 +588,6 @@ main(int argc, char **argv)
     if (*argv)
         startprogram = *argv++;
 
-#if ELKS
-    vt = tmt_open(row, col, tmt_callback, NULL, NULL);
-    if (!vt) {
-        fprintf(stderr, "tmt_open failed\n");
-        exit(1);
-    }
-#endif
-
     if (GrOpen() < 0) {
         GrError("cannot open graphics\n");
         exit(1);
@@ -510,6 +597,21 @@ main(int argc, char **argv)
     /* Create font and get metrics */
     regFont = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL);
     GrGetFontInfo(regFont, &fi);
+
+#if ELKS
+    /* fit on the screen, below a title bar */
+    if (col > (si.cols - 4) / fi.maxwidth)
+        col = (si.cols - 4) / fi.maxwidth;
+    if (row > (si.rows - 30) / fi.height)
+        row = (si.rows - 30) / fi.height;
+
+    vt = tmt_open(row, col, tmt_callback, NULL, NULL);
+    if (!vt) {
+        GrClose();
+        fprintf(stderr, "tmt_open failed\n");
+        exit(1);
+    }
+#endif
 
     int winw = col * fi.maxwidth;
     int winh = row * fi.height;
@@ -588,8 +690,11 @@ main(int argc, char **argv)
 #endif
 
 #if SCREEN_MINDSET
-    putenv("COLUMNS=52");
-    putenv("LINES=13");
+    static char cols[12], lines[12];
+    sprintf(cols, "COLUMNS=%d", col);
+    putenv(cols);
+    sprintf(lines, "LINES=%d", row);
+    putenv(lines);
 #endif
 
     /* Create PTY */

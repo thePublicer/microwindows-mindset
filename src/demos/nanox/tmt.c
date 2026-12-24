@@ -152,6 +152,9 @@ scrup(TMT *vt, size_t r, ssize_t n)
 
     if (n>0){
         TMTLINE *buf[n];
+        TMTUPDATE up = { .y = r, .h = vt->maxline + 1, .w = n };
+
+        CB(vt, TMT_MSG_SCROLLUP, &up);
         if (r == 0) {
             for (int i = 0; i < n; ++i)
                 CB(vt, TMT_MSG_SCROLL, &vt->screen.lines[i]->chars);
@@ -164,7 +167,7 @@ scrup(TMT *vt, size_t r, ssize_t n)
                buf, n * sizeof(TMTLINE *));
 
         clearlines(vt, vt->maxline - n + 1, n);
-        dirtylines(vt, r, vt->maxline+1);
+        dirtylines(vt, vt->maxline - n + 1, vt->maxline+1);  /* the others by SCROLLUP */
     }
 }
 

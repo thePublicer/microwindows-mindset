@@ -146,6 +146,7 @@ typedef enum{
     TMT_MSG_SETMODE,
     TMT_MSG_UNSETMODE,
     TMT_MSG_SCROLL,
+    TMT_MSG_SCROLLUP,   /* lines y to h are about to move up by w lines */
 } tmt_msg_t;
 #define TMT_HAS_MSG_SCROLL 1
 
