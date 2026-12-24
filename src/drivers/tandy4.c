@@ -3,6 +3,8 @@
  * Screen writes use the physical segment certified by the cooperating kernel
  * (9800h on original Tandy, 1800h on expanded PCjr).
  * Deliberately does not program page registers or claim conventional RAM.
+ * Also used for the Mindset's 320x200x16 mode, which has the same pixels
+ * without the banks, at B800h (SCREEN_MINDSET).
  */
 #include "device.h"
 #include "vgaplan4.h"
@@ -21,7 +23,11 @@ static void rowoff_init(void)
 {
     int y;
     for (y = 0; y < 200; y++)
+#if SCREEN_MINDSET
+        rowoff[y] = (unsigned)y * 160;
+#else
         rowoff[y] = ((unsigned)(y & 3) << 13) + (unsigned)(y >> 2) * 160;
+#endif
     rowoff_ready = 1;
 }
 

@@ -14,8 +14,13 @@
 
 /* If you need a clock bigger than 200x200 you will need to re-write the trig *
  * to use longs. (Only applies under ELKS I think. */
+#if SCREEN_MINDSET
+#define CWIDTH		150		/* fit on 320x200*/
+#define CHEIGHT		150
+#else
 #define CWIDTH		200
 #define CHEIGHT		200
+#endif
 
 /*
  * Definitions to make it easy to define cursors
@@ -189,6 +194,7 @@ do_exposure(GR_EVENT_EXPOSURE *ep)
 	GR_COORD	midy = CHEIGHT / 2;
 	int i, l;
 
+	GrClearWindow(w1, GR_FALSE);	/* hands from an earlier exposure*/
 /*	GrFillRect(w1, gc2, 0, 0, CWIDTH, CHEIGHT); */
 /*	GrFillEllipse(w1, gc1, midx, midy, midx, midy); */
 /*	GrEllipse(w1, gc2, midx, midy, midx - 1, midy - 1); */

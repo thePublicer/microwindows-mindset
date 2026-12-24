@@ -371,7 +371,7 @@ GsSelect(GR_TIMEOUT timeout)
 	struct timeval *to;
 	static int updatecount;
 
-#if CONFIG_ARCH_PC98
+#if CONFIG_ARCH_PC98 || SCREEN_MINDSET		/* mouse must be polled*/
 	if (GsCheckMouseEvent())
 		return;
 	if (mousedev.Poll())
@@ -453,7 +453,7 @@ GsSelect(GR_TIMEOUT timeout)
 	}
 #endif /* NONETWORK */
 
-#if CONFIG_ARCH_PC98
+#if CONFIG_ARCH_PC98 || SCREEN_MINDSET		/* mouse must be polled*/
 	if (timeout == GR_TIMEOUT_BLOCK)
 		timeout = 10;
 #endif

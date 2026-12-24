@@ -221,7 +221,7 @@ gen_freememgc(PSD mempsd)
 	free(mempsd);
 }
 
-#if !SCREEN_TANDY
+#if !SCREEN_TANDY && !SCREEN_MINDSET
 /*
  * Calculate size and pitch of memory gc.
  * If bpp or planes is 0, use passed psd's bpp/planes.

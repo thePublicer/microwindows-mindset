@@ -6,6 +6,9 @@ include $(BASEDIR)/Makefile-rules
 
 CFLAGS += -DELKS=1 -DUNIX=1 -DNDEBUG=1 -I../../include
 CFLAGS += -DCONFIG_HW_VGA=1
+ifeq ($(CONFIG_HW_MINDSET), y)
+CFLAGS += -DSCREEN_MINDSET=1
+endif
 CFLAGS += -Wno-packed-bitfield-compat       # for TMTATTR bitfields in tmt.h
 LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -L../../lib
