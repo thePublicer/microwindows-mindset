@@ -1,7 +1,8 @@
 /*
  * Mindset Screen Driver for ELKS
  *	For the Mindset (M1001) and Mindset II
- *	Uses the graphics BIOS, INT EFh, for mode and palette.
+ *	Sets the mode with the graphics BIOS, INT EFh, and does the rest without
+ *	it, see gcp_mindset.c.
  *
  * environ var    default   allowed
  * MODE           320x200   320x200 (16 colors), 640x200 (4 colors),
@@ -22,16 +23,17 @@
 #include "vgaplan4.h"
 #include "genmem.h"
 #include "genfont.h"
+#include "gcp_mindset.h"
 
-/* INT EFh functions*/
-#define SET_MODE	0x0000
-#define GET_MODE	0x0100
-#define SET_PALETTE	0x0A00
-#define GET_BUFFER	0x0E00
-
+/* BIOS modes, and what the display controller has in them*/
 #define MODE_320x200x16	2
+#define DISP_320x200x16	0x0100
 #define MODE_640x200x4	4
+#define DISP_640x200x4	0x0000
 #define MODE_640x400x2	6
+#define DISP_640x400x2	0x0A00
+
+#define FRAMEBUFFER_SEG	0xB800
 
 /* Mindset driver entry points*/
 static PSD  MINDSET_open(PSD psd);
@@ -85,25 +87,23 @@ SCREENDEVICE	scrdev = {
 	NULL,				/* PreSelect*/
 };
 
-/* call graphics BIOS, returns BX. ES:BX is a pointer into our data segment*/
-static unsigned int
-gbios(unsigned int ax, unsigned int bx, unsigned int cx, unsigned int dx, unsigned int *pax)
+/*
+ * Set the mode with the graphics BIOS, the only use of it. In text mode it draws the
+ * characters in its display interrupt, and this stops it.
+ */
+static void
+setmode(unsigned int mode)
 {
 	__asm__ volatile (
 		"push %%ds\n\t"
 		"push %%es\n\t"
 		"push %%bp\n\t"
-		"push %%ds\n\t"
-		"pop %%es\n\t"
 		"int $0xEF\n\t"
 		"pop %%bp\n\t"
 		"pop %%es\n\t"
 		"pop %%ds"
-		: "+a"(ax), "+b"(bx), "+c"(cx), "+d"(dx)
-		: : "si", "di", "cc", "memory");
-	if (pax)
-		*pax = ax;
-	return bx;
+		: "+a"(mode)
+		: : "bx", "cx", "dx", "si", "di", "cc", "memory");
 }
 
 static PSD
@@ -113,7 +113,7 @@ MINDSET_open(PSD psd)
 	extern int tandy_init(PSD);
 	extern PSUBDRIVER mindset12_init(PSD);
 	char *modestr = getenv("MODE");
-	unsigned int mode, newmode;
+	unsigned int newmode, dispmode;
 
 	/*
 	 * Lock console, kernel saves the text and restores it when we end.
@@ -131,28 +131,31 @@ MINDSET_open(PSD psd)
 	psd->yres = 200;
 	if (modestr && !strcmp(modestr, "640x400")) {
 		newmode = MODE_640x400x2;
+		dispmode = DISP_640x400x2;
 		psd->yres = 400;
 		psd->bpp = 1;
 		psd->data_format = MWIF_PAL1;
 	} else if (modestr && !strcmp(modestr, "640x200")) {
 		newmode = MODE_640x200x4;
+		dispmode = DISP_640x200x4;
 		psd->bpp = 2;
 		psd->data_format = MWIF_PAL2;
 	} else {
 		newmode = MODE_320x200x16;
+		dispmode = DISP_320x200x16;
 		psd->xres = 320;
 		psd->bpp = 4;
 		psd->data_format = MWIF_PAL4;
 	}
 
-	gbios(SET_MODE | newmode, 0, 0, 0, NULL);
-	gbios(GET_MODE, 0, 0, 0, &mode);
-	if ((mode & 0xFF) != newmode) {
+	setmode(newmode);
+	if (mindset_dispmode() != dispmode) {
 		MINDSET_close(psd);
 		EPRINTF("Mindset: BIOS did not enter graphics mode\n");
 		return NULL;
 	}
-	tandy_screen_segment = gbios(GET_BUFFER, 0, 0, 0, NULL);
+	gcp_init(psd);
+	tandy_screen_segment = FRAMEBUFFER_SEG;
 
 	psd->xvirtres = psd->xres;
 	psd->yvirtres = psd->yres;
@@ -197,17 +200,17 @@ MINDSET_getscreeninfo(PSD psd, PMWSCREENINFO psi)
 static void
 MINDSET_setpalette(PSD psd, int first, int count, MWPALENTRY *pal)
 {
-	unsigned int hw[16];
+	static unsigned int hw[16];
 	int i, r, g, b, level;
 
 	if (first < 0 || first > 15)
 		return;
 	if (count > 16 - first)
 		count = 16 - first;
-	for (i = 0; i < count; i++) {
-		r = pal[i].r;
-		g = pal[i].g;
-		b = pal[i].b;
+	for (i = first; count-- > 0; i++, pal++) {
+		r = pal->r;
+		g = pal->g;
+		b = pal->b;
 		hw[i] = ((b >> 5) << 6) | ((g >> 5) << 3) | (r >> 5);
 		if (r > 0xC0 || g > 0xC0 || b > 0xC0 || (r > 0x40 && g > 0x40 && b > 0x40
 		    && r < 0x80 && g < 0x80 && b < 0x80)) {
@@ -219,5 +222,5 @@ MINDSET_setpalette(PSD psd, int first, int count, MWPALENTRY *pal)
 		if (g > level) hw[i] |= 0x2000;
 		if (b > level) hw[i] |= 0x1000;
 	}
-	gbios(SET_PALETTE, (unsigned int)hw, count, first, NULL);	/* border is color 0*/
+	mindset_loadpalette(hw, psd->ncolors);
 }

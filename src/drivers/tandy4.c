@@ -5,13 +5,15 @@
  * Deliberately does not program page registers or claim conventional RAM.
  * Also used for the Mindset's 320x200x16 mode, which has the same pixels
  * without the banks, at B800h (SCREEN_MINDSET). There the graphics coprocessor
- * (GCP) fills and copies rectangles, using the graphics BIOS. mindset12.c uses
- * these routines too, for the modes with 2 and 4 colors.
+ * (GCP) fills and copies rectangles, see gcp_mindset.c.
  */
 #include "device.h"
 #include "vgaplan4.h"
 #include "fb.h"
 #include "genmem.h"
+#if SCREEN_MINDSET
+#include "gcp_mindset.h"
+#endif
 DEFINE_applyOpR
 
 extern unsigned int tandy_screen_segment;
@@ -59,85 +61,6 @@ static void drawpixel(PSD p, MWCOORD x, MWCOORD y, MWPIXELVAL c)
     putpixel(p,x,y,c,gr_mode);
 }
 #if SCREEN_MINDSET
-/* start a graphics BIOS block transfer with one parameter group and wait for its end,
- * as the GCP runs beside the CPU, which may use the same pixels next. This asks for the
- * status instead of using GCP WAIT, to take interrupts meanwhile: a late one can lose a
- * byte of a mouse report, which the BIOS then reads as a jump or a key. */
-static void gcp_blt(unsigned ax, unsigned *params, unsigned flags)
-{
-    unsigned bx = (unsigned)params, cx = 1, dx = flags, si = 0, di = 0;
-
-    __asm__ volatile (
-        "push %%ds\n\t"
-        "push %%es\n\t"
-        "push %%bp\n\t"
-        "push %%ds\n\t"
-        "pop %%es\n\t"
-        "int $0xEF\n\t"
-        "1:\n\t"
-        "mov $0x2400, %%ax\n\t"       /* GET GCP STATUS in BX, bit 0 is idle */
-        "int $0xEF\n\t"
-        "test $1, %%bl\n\t"
-        "jz 1b\n\t"
-        "pop %%bp\n\t"
-        "pop %%es\n\t"
-        "pop %%ds"
-        : "+a"(ax), "+b"(bx), "+c"(cx), "+d"(dx), "+S"(si), "+D"(di)
-        : : "cc", "memory");
-}
-/* pattern is a word of pixels */
-void gcp_fill(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h, unsigned pattern)
-{
-    static unsigned params[5];
-
-    params[0] = pattern;
-    params[1] = x;
-    params[2] = y;
-    params[3] = w;
-    params[4] = h;
-    gcp_blt(0x0900, params, 0);         /* BLT COPY WORD */
-}
-/* copy from the screen or a memory surface to the screen */
-static void gcp_copy(MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
-                     PSD s, MWCOORD sx, MWCOORD sy)
-{
-    static unsigned params[10];
-    unsigned ds;
-
-    __asm__ ("mov %%ds, %0" : "=r"(ds));
-    params[0] = (s->flags & PSF_SCREEN) ? 0 : (unsigned)s->addr;
-    params[1] = (s->flags & PSF_SCREEN) ? tandy_screen_segment : ds;
-    params[2] = s->pitch;
-    params[3] = sx;
-    params[4] = sy;
-    params[5] = dx;
-    params[6] = dy;
-    params[7] = w;
-    params[8] = h;
-    params[9] = 0xFFFF;
-    gcp_blt(0x0800, params,             /* BLT COPY, bottom to top when moving down */
-        ((s->flags & PSF_SCREEN) && dy > sy) ? 3 : 0);
-}
-/* copy a rectangle to the screen, returns 0 if the GCP can't */
-int gcp_blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
-             PSD s, MWCOORD sx, MWCOORD sy)
-{
-    MWCOORD x, i, step;
-
-    if (!(d->flags & PSF_SCREEN) || w <= 0 || h <= 0 ||
-        (!(s->flags & PSF_SCREEN) && (((unsigned)s->addr | s->pitch) & 1)))
-        return 0;
-    if ((s->flags & PSF_SCREEN) && dy == sy && dx > sx) {
-        /* to the right in the same rows: in strips that don't overlap, from the right */
-        step = dx - sx;
-        for (x = w; x > 0; x -= i) {
-            i = x < step ? x : step;
-            gcp_copy(dx+x-i, dy, i, h, s, sx+x-i, sy);
-        }
-    } else if (dx != sx || dy != sy || d != s)
-        gcp_copy(dx, dy, w, h, s, sx, sy);
-    return 1;
-}
 static void fill_screen_row(unsigned dst, unsigned bytes, unsigned value)
 {
     __asm__ volatile (

@@ -1,18 +1,16 @@
 /* Mindset 640x400x2 and 640x200x4 modes: packed pixels, leftmost in the highest bits,
  * and rows that follow each other in memory. Memory surfaces are the same.
- * The graphics coprocessor (GCP) fills and copies, with the routines in tandy4.c.
+ * The graphics coprocessor (GCP) fills and copies, see gcp_mindset.c.
  */
 #include <string.h>
 #include "device.h"
 #include "vgaplan4.h"
 #include "fb.h"
 #include "genmem.h"
+#include "gcp_mindset.h"
 DEFINE_applyOpR
 
 extern unsigned int tandy_screen_segment;
-extern void gcp_fill(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h, unsigned pattern);
-extern int gcp_blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
-                    PSD s, MWCOORD sx, MWCOORD sy);
 
 /* black, a color for what would be lost on black (see GdFindColor), light gray and white */
 const MWPALENTRY mwstdpal2[4] = {
