@@ -47,6 +47,8 @@ typedef	long	FLOAT;
 #define HSPAN	(QSPAN*2)	/* pole to pole (180 degrees) */
 #define WSPAN	(QSPAN*4)	/* around equator (360 degrees) */
 
+#define	MIN(a,b)	((a) < (b) ? (a) : (b))
+#define	MAX(a,b)	((a) > (b) ? (a) : (b))
 #define	ABS(n)	(((n) < 0) ? -(n) : (n))
 
 
@@ -522,6 +524,167 @@ setzoom(FLOAT newzoom)
 
 
 /*
+ * Pixels are found without arithmetic, as there are many points and long multiplies and
+ * divides are slow on 16 bit systems.  For each axis a table has the lowest coordinate,
+ * in minutes, of every pixel in view.  Points near each other are few entries apart.
+ */
+typedef struct {
+	short	*bound;		/* bound[i] is the lowest coordinate of pixel i - orig */
+	int	last;		/* last entry */
+	int	orig;		/* entry of the center of view */
+	int	cur;		/* entry of the last point */
+	short	min, max;	/* coordinates in view */
+	FLOAT	center;
+	FLOAT	scale;
+} AXIS;
+
+static	short	xbound[MAPW + 4];
+static	short	ybound[MAPH + 4];
+static	AXIS	xaxis;
+static	AXIS	yaxis;
+
+/* divide rounding down, b is positive */
+static long
+floordiv(long a, long b)
+{
+	return (a >= 0) ? a / b : -((-a + b - 1) / b);
+}
+
+static short
+toshort(long n)
+{
+	return (n > 32767) ? 32767 : (n < -32767) ? -32767 : n;
+}
+
+/* pixels from the center of view, for any coordinate */
+static int
+scalepoint(AXIS *ap, int coord)
+{
+	FLOAT	n = ITOF(coord) - ap->center;
+
+	return FTOI(FFMUL(n, ap->scale)) / 60;
+}
+
+static void
+setaxis(AXIS *ap, short *bound, int size, FLOAT center, FLOAT radius, FLOAT scale)
+{
+	int	i;
+	long	n;
+
+	ap->bound = bound;
+	ap->orig = size / 2 + 1;
+	ap->last = size + 3;
+	ap->cur = ap->orig;
+	ap->center = center;
+	ap->scale = scale;
+	ap->min = toshort(-floordiv(radius - center, SCALE));
+	ap->max = toshort(floordiv(center + radius, SCALE));
+
+	/* solves scalepoint() >= i - orig, which rounds towards the center */
+	for (i = 1; i < ap->last; i++) {
+		n = i - ap->orig;
+		if (n > 0)
+			n = -floordiv(-(n * 60 * SCALE * SCALE - (SCALE / 2) * (SCALE + 1)), scale);
+		else
+			n = floordiv((n - 1) * 60 * SCALE * SCALE - (SCALE / 2) * (SCALE + 1), scale) + 1;
+		ap->bound[i] = toshort(-floordiv(-(n + center), SCALE));
+	}
+	ap->bound[0] = -32767 - 1;
+	ap->bound[ap->last] = 32767;
+}
+
+/* the same as scalepoint(), for a coordinate in view */
+static int
+findpixel(AXIS *ap, int coord)
+{
+	register short	*bp = ap->bound + ap->cur;
+	short		*end;
+
+	if (coord < *bp) {
+		end = ap->bound + 16;
+		while (bp >= end && coord < bp[-16])
+			bp -= 16;
+		while (coord < *bp)
+			bp--;
+	} else if (coord >= bp[1]) {
+		end = ap->bound + ap->last - 16;
+		while (bp <= end && coord >= bp[16])
+			bp += 16;
+		while (coord >= bp[1])
+			bp++;
+	}
+	ap->cur = bp - ap->bound;
+	return ap->cur - ap->orig;
+}
+
+/*
+ * Lines are collected and sent together, as each request takes the server much longer
+ * than drawing a short line.
+ */
+#define	MAXPOINTS	120	/* must fit in MAXREQUESTSZ on ELKS */
+
+static	GR_POINT	points[MAXPOINTS];
+static	int		npoints;
+static	int		stepx, stepy;	/* last line if one pixel long, or 0,0 */
+
+static void
+flushlines(void)
+{
+	if (npoints == 1)		/* a single point */
+		points[npoints++] = points[0];
+	if (npoints)
+		GrPoly(mapwid, mapgc, npoints, points);
+	npoints = 0;
+}
+
+static void
+moveto(int x, int y)
+{
+	flushlines();
+	points[0].x = x;
+	points[0].y = y;
+	npoints = 1;
+	stepx = stepy = 0;
+}
+
+static void
+lineto(int x, int y)
+{
+	GR_POINT	*lp;
+	int		dx, dy;
+
+	if (npoints == 0) {
+		moveto(x, y);
+		return;
+	}
+	lp = &points[npoints - 1];
+	dx = x - lp->x;
+	dy = y - lp->y;
+	if (dx == 0 && dy == 0)
+		return;
+	if (dx < -1 || dx > 1 || dy < -1 || dy > 1)
+		dx = dy = 0;
+	else if (dx == stepx && dy == stepy) {	/* goes on straight */
+		lp->x = x;
+		lp->y = y;
+		return;
+	}
+	if (npoints == MAXPOINTS) {
+		int	oldx = lp->x;
+		int	oldy = lp->y;
+
+		moveto(oldx, oldy);
+		lp = points;
+	}
+	stepx = dx;
+	stepy = dy;
+	lp[1].x = x;
+	lp[1].y = y;
+	npoints++;
+}
+
+
+/*
  * Read the database file and draw the world.
  */
 static void
@@ -529,10 +692,13 @@ load(char *fn)
 {
 	register DBPOINT	*pp;
 	DBPOINT		*pend;
-	FLOAT		x, y, LonPrv, LatPrv;
-	long		oldlong = 0;
+	int		lon, lat;
+	int		prevlon = 0, prevlat = 0;
+	int		oldlong = 0;
+	int		wrapmin, wrapmax;	/* half around the world from the center */
+	int		lonmin = 1, lonmax = 0;	/* what is on the same pixel as the last point */
+	int		latmin = 0, latmax = 0;
 	GR_COORD	xnew, ynew;
-	GR_COORD	xold = 0, yold = 0;
 	GR_BOOL		is_out;
 	GR_BOOL		was_out;
 	GR_BOOL		newseg;
@@ -542,11 +708,9 @@ load(char *fn)
 	int		fh;
 	static DBPOINT		p[PCount];	/* static to avoid large stack usage*/
 
-	LonPrv = ITOF(0);
-	LatPrv = ITOF(0);
 	oldcolor = -1;
-	is_out = GR_FALSE;
 	was_out = GR_FALSE;
+	newseg = GR_FALSE;
 
 	fh = open(fn, O_RDONLY);
 	if (fh < 0) {
@@ -555,78 +719,91 @@ load(char *fn)
 		exit(1);
 	}
 
+	setaxis(&xaxis, xbound, mapwidth, Longitude, longradius, X_Scale);
+	setaxis(&yaxis, ybound, mapheight, Latitude, latradius, Y_Scale);
+	wrapmin = toshort(-floordiv(HSPAN - Longitude, SCALE));
+	wrapmax = toshort(floordiv(Longitude + HSPAN, SCALE));
+
 	while ((n = read(fh, p, PCount * POINTSize)) > 0) {
 		for (pp = p,pend = p + n/POINTSize; pp < pend; pp++)
 		{
 			DBPOINT_CONVERT(pp);
-			/* do displacement */
-			x = ITOF(pp->Lon) - Longitude;
-			y = ITOF(pp->Lat) - Latitude;
+			lon = pp->Lon;
+			lat = pp->Lat;
 
-			/* wrap around for East-West */
-			if (x < -HSPAN)
-				x += WSPAN;
-			if (x > HSPAN)
-				x -= WSPAN;
+			/* most points don't leave the pixel, skip them early */
+			if (lon >= lonmin && lon <= lonmax &&
+			    lat >= latmin && lat <= latmax && pp->Code <= 5) {
+				oldlong = lon;
+				continue;
+			}
+			lonmin = 1;
+			lonmax = 0;
 
 			if (pp->Code > 5) {
 				newcolor = code_colors[pp->Code / 1000];
 				if (newcolor != oldcolor) {
+					flushlines();
 					oldcolor = newcolor;
 					GrSetGCForeground(mapgc, oldcolor);
 				}
 				newseg = GR_TRUE;
 			}
 
-			if (oldcolor == BLACK)
-				goto go_on;
+			if (oldcolor == BLACK) {
+				newseg = GR_FALSE;
+				continue;
+			}
+
+			/* wrap around for East-West */
+			if (lon < wrapmin)
+				lon += 360*60;
+			else if (lon > wrapmax)
+				lon -= 360*60;
 
 			/* ignore points outside magnified area */
-			if ((x < -longradius || x > longradius ||
-				y < -latradius || y > latradius))
-			{
-				is_out = 1;
-				if (was_out) {		/* out to out */
-					LonPrv = x;
-					LatPrv = y;
-					goto go_on;
-				}
-
-				/* in to out */
-				xold = mapxorig + FTOI(FFMUL(LonPrv, X_Scale)) / 60;
-				yold = mapyorig - FTOI(FFMUL(LatPrv, Y_Scale)) / 60;
-			} else {			/* out to in */
-				is_out = 0;
-				if (was_out) {
-					xold = mapxorig +
-						FTOI(FFMUL(LonPrv, X_Scale)) / 60;
-					yold = mapyorig -
-						FTOI(FFMUL(LatPrv, Y_Scale)) / 60;
-				}
-				/* in to in */
+			is_out = lon < xaxis.min || lon > xaxis.max ||
+				lat < yaxis.min || lat > yaxis.max;
+			if (is_out && was_out) {
+				prevlon = lon;
+				prevlat = lat;
+				newseg = GR_FALSE;
+				continue;
 			}
-			LonPrv = x;
-			LatPrv = y;
 
-			/* scale points w/in area to interlace screen */
-			xnew = mapxorig + FTOI(FFMUL(x, X_Scale)) / 60;
-			ynew = mapyorig - FTOI(FFMUL(y, Y_Scale)) / 60;
+			/* scale points w/in area, and the first outside */
+			if (is_out) {
+				xnew = mapxorig + scalepoint(&xaxis, lon);
+				ynew = mapyorig - scalepoint(&yaxis, lat);
+			} else {
+				xnew = mapxorig + findpixel(&xaxis, lon);
+				ynew = mapyorig - findpixel(&yaxis, lat);
+
+				n = lon - pp->Lon;
+				lonmin = MAX(xbound[xaxis.cur], xaxis.min) - n;
+				lonmax = MIN(xbound[xaxis.cur + 1] - 1, xaxis.max) - n;
+				latmin = MAX(ybound[yaxis.cur], yaxis.min);
+				latmax = MIN(ybound[yaxis.cur + 1] - 1, yaxis.max);
+			}
+			n = oldlong - pp->Lon;
 
 			/* if new segment, move to place */
-			if (newseg || ABS(oldlong - pp->Lon) > 180*60) {
-				xold = xnew;
-				yold = ynew;
+			if (newseg || n > 180*60 || n < -180*60)
+				moveto(xnew, ynew);
+			else {
+				if (was_out)
+					moveto(mapxorig + scalepoint(&xaxis, prevlon),
+						mapyorig - scalepoint(&yaxis, prevlat));
+				lineto(xnew, ynew);
 			}
 			oldlong = pp->Lon;
-
-			GrLine(mapwid, mapgc, xold, yold, xnew, ynew);
-			xold = xnew;
-			yold = ynew;
-go_on:
+			prevlon = lon;
+			prevlat = lat;
 			was_out = is_out;
 			newseg = GR_FALSE;
 		}
 	}
+	flushlines();
 	close(fh);
 }
 
