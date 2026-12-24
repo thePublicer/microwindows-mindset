@@ -161,11 +161,199 @@ void    rendition(int escvalue);
 
 /* ************************************************************************* */
 
+/*
+ * What is in the window, to draw it again after it was covered or outside the screen.
+ * Coordinates are in pixels but always of whole characters, as for the Gr functions.
+ */
+static char     cells[stdrow][stdcol];
+static unsigned char attrs[stdrow][stdcol];     /* color numbers, foreground in high bits */
+static GR_COLOR colors[16];                     /* colors in use, by number */
+static int      ncolors;
+static int      fgnum, bgnum;                   /* current colors */
+static int      redraw;                         /* only the buffer is up to date */
+static int      offbottom, offright;            /* window extends below / right of screen */
+
+static int
+color_number(GR_COLOR c)
+{
+    int     i;
+
+    for (i = 0; i < ncolors; i++)
+        if (colors[i] == c)
+            return i;
+    if (ncolors < 16)
+        ncolors++;
+    else
+        i = 15;
+    colors[i] = c;
+    return i;
+}
+
+static void
+set_foreground(GR_COLOR c)
+{
+    fgnum = color_number(c);
+    GrSetGCForeground(gc1, c);
+}
+
+static void
+set_background(GR_COLOR c)
+{
+    bgnum = color_number(c);
+    GrSetGCBackground(gc1, c);
+}
+
+/* fill with the foreground color */
+static void
+fill_cells(int x, int y, int w, int h)
+{
+    int     cx = x / fonw, cy = y / fonh;
+    int     cw = w / fonw, last = (y + h) / fonh;
+
+    if (cx < 0 || cy < 0 || cx >= col || cw <= 0)
+        return;
+    if (cw > col - cx)
+        cw = col - cx;
+    if (last > row)
+        last = row;
+    if (!redraw)
+        GrFillRect(w1, gc1, x, y, w, h);
+    for (; cy < last; cy++) {
+        memset(&cells[cy][cx], ' ', cw);
+        memset(&attrs[cy][cx], (fgnum << 4) | fgnum, cw);
+    }
+}
+
+static void
+init_cells(void)
+{
+    memset(cells, ' ', sizeof(cells));
+    memset(attrs, color_number(stdbackground) * 0x11, sizeof(attrs));
+}
+
+static void
+clear_cells(void)
+{
+    if (!redraw)
+        GrClearWindow(w1, 0);
+    init_cells();
+}
+
+static void
+draw_text(int x, int y, char *str, int n)
+{
+    int     cx = x / fonw, cy = y / fonh;
+
+    if (!redraw)
+        GrText(w1, gc1, x, y, str, n, GR_TFTOP);
+    if (cx < 0 || cy < 0 || cx >= col || cy >= row)
+        return;
+    if (n > col - cx)
+        n = col - cx;
+    memcpy(&cells[cy][cx], str, n);
+    memset(&attrs[cy][cx], (fgnum << 4) | bgnum, n);
+}
+
+/* copy, to the first position as in GrCopyArea */
+static void
+copy_cells(int x, int y, int w, int h, int sx, int sy)
+{
+    int     cx = x / fonw, cy = y / fonh, cw = w / fonw, ch = h / fonh;
+    int     csx = sx / fonw, csy = sy / fonh;
+    int     i, n;
+
+    if (cx < 0 || cy < 0 || csx < 0 || csy < 0)
+        return;
+    if (cw > col - cx)
+        cw = col - cx;
+    if (cw > col - csx)
+        cw = col - csx;
+    if (ch > row - cy)
+        ch = row - cy;
+    if (ch > row - csy)
+        ch = row - csy;
+    if (cw <= 0 || ch <= 0)
+        return;
+
+    /* what is covered by another window or outside the screen can't be copied */
+    if (!havefocus || (offbottom && cy != csy) || (offright && cx != csx))
+        redraw = 1;
+    if (!redraw)
+        GrCopyArea(w1, gc1, x, y, cw * fonw, ch * fonh, w1, sx, sy, MWROP_COPY);
+    for (i = 0; i < ch; i++) {
+        n = (cy > csy) ? ch - 1 - i : i;
+        memmove(&cells[cy + n][cx], &cells[csy + n][csx], cw);
+        memmove(&attrs[cy + n][cx], &attrs[csy + n][csx], cw);
+    }
+}
+
+/* draw rows from the buffer, including the cursor's cell without cursor */
+static void
+draw_rows(int first, int last)
+{
+    int     y, x, n, len, fg, bg;
+
+    if (cury >= first && cury < last)
+        curvis = 0;
+    for (y = first; y < last; y++)
+        for (x = 0; x < col; x += n) {
+            bg = attrs[y][x] & 15;
+            fg = -1;
+            len = 0;                            /* without spaces at the end */
+            for (n = 0; x + n < col && (attrs[y][x + n] & 15) == bg; n++) {
+                if (cells[y][x + n] == ' ')
+                    continue;
+                if (fg >= 0 && attrs[y][x + n] >> 4 != fg)
+                    break;
+                fg = attrs[y][x + n] >> 4;
+                len = n + 1;
+            }
+            if (len) {
+                GrSetGCForeground(gc1, colors[fg]);
+                GrSetGCBackground(gc1, colors[bg]);
+                GrText(w1, gc1, x * fonw, y * fonh, &cells[y][x], len, GR_TFTOP);
+            }
+            if (len < n) {
+                GrSetGCForeground(gc1, colors[bg]);
+                GrFillRect(w1, gc1, (x + len) * fonw, y * fonh, (n - len) * fonw, fonh);
+            }
+        }
+    GrSetGCForeground(gc1, colors[fgnum]);
+    GrSetGCBackground(gc1, colors[bgnum]);
+}
+
+/* draw again what an exposure event asks for */
+static void
+expose(GR_EVENT_EXPOSURE *ev)
+{
+    int     first = ev->y / fonh, last = (ev->y + ev->height + fonh - 1) / fonh;
+
+    draw_rows(first < 0 ? 0 : first, last > row ? row : last);
+}
+
+/* see if the window extends outside the screen, positions are relative to parents */
+static void
+check_offscreen(void)
+{
+    GR_WINDOW_INFO info;
+    GR_WINDOW_ID wid = w1;
+    int     right = winw, bottom = winh;
+
+    while (wid && wid != GR_ROOT_WINDOW_ID) {
+        GrGetWindowInfo(wid, &info);
+        right += info.x;
+        bottom += info.y;
+        wid = info.parent;
+    }
+    offright = right > si.cols;
+    offbottom = bottom > si.rows;
+}
+
 void
 sflush(void)
 {
     if (sbufcnt) {
-        GrText(w1, gc1, sbufx * fonw, sbufy * fonh, sbuf, sbufcnt, GR_TFTOP);
+        draw_text(sbufx * fonw, sbufy * fonh, sbuf, sbufcnt);
         sbufcnt = 0;
     }
 }
@@ -173,13 +361,13 @@ sflush(void)
 void
 lineRedraw(void)
 {
-    GrSetGCForeground(gc1, gi.background);
-    GrFillRect(w1, gc1, curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
-    GrSetGCForeground(gc1, gi.foreground);
+    set_foreground(gi.background);
+    fill_cells(curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
+    set_foreground(gi.foreground);
 
     if (sbufcnt) {
         sbuf[sbufcnt] = 0;
-        GrText(w1, gc1, sbufx * fonw, sbufy * fonh, sbuf, sbufcnt, GR_TFTOP);
+        draw_text(sbufx * fonw, sbufy * fonh, sbuf, sbufcnt);
     }
 }
 
@@ -228,12 +416,12 @@ void
 vscrollup(int lines)
 {
     hide_cursor();
-    GrCopyArea(w1, gc1, 0, scrolltop * fonh, winw,
-               (scrollbottom - (scrolltop - 1) - lines - 1) * fonh, w1, 0,
-               (scrolltop + lines) * fonh, MWROP_COPY);
-    GrSetGCForeground(gc1, gi.background);
-    GrFillRect(w1, gc1, 0, (scrollbottom - lines) * fonh, winw, lines * fonh);
-    GrSetGCForeground(gc1, gi.foreground);
+    copy_cells(0, scrolltop * fonh, winw,
+               (scrollbottom - (scrolltop - 1) - lines - 1) * fonh, 0,
+               (scrolltop + lines) * fonh);
+    set_foreground(gi.background);
+    fill_cells(0, (scrollbottom - lines) * fonh, winw, lines * fonh);
+    set_foreground(gi.foreground);
 }
 
 void
@@ -241,17 +429,17 @@ vscrolldown(int lines)
 {
     hide_cursor();
     //FIXME add for loop
-    GrCopyArea(w1, gc1, 0, (scrolltop + lines) * fonh, winw,
-         (scrollbottom - scrolltop - lines) * fonh, w1, 0, scrolltop * fonh, MWROP_COPY);
-    GrSetGCForeground(gc1, gi.background);
-    GrFillRect(w1, gc1, 0, scrolltop * fonh, winw, lines * fonh);
-    GrSetGCForeground(gc1, gi.foreground);
+    copy_cells(0, (scrolltop + lines) * fonh, winw,
+         (scrollbottom - scrolltop - lines) * fonh, 0, scrolltop * fonh);
+    set_foreground(gi.background);
+    fill_cells(0, scrolltop * fonh, winw, lines * fonh);
+    set_foreground(gi.foreground);
 }
 
 void
 esc5(unsigned char c)
 {                               /* setting background color */
-    GrSetGCBackground(gc1, c);
+    set_background(c);
     GrGetGCInfo(gc1, &gi);
     escstate = 0;
 }
@@ -259,7 +447,7 @@ esc5(unsigned char c)
 void
 esc4(unsigned char c)
 {                               /* setting foreground color */
-    GrSetGCForeground(gc1, c);
+    set_foreground(c);
     GrGetGCInfo(gc1, &gi);
     escstate = 0;
 }
@@ -340,7 +528,7 @@ esc1(unsigned char c)
         break;
 
     case 'E':                  /* clear screen & home */
-        GrClearWindow(w1, 0);
+        clear_cells();
         curx = 0;
         cury = 0;
         break;
@@ -360,19 +548,19 @@ esc1(unsigned char c)
 
     case 'J':                  /* erase to end of page */
         if (cury < row - 1) {
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, (cury + 1) * fonh, winw, (row - 1 - cury) * fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, (cury + 1) * fonh, winw, (row - 1 - cury) * fonh);
+            set_foreground(gi.foreground);
         }
-        GrSetGCForeground(gc1, gi.background);
-        GrFillRect(w1, gc1, curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
-        GrSetGCForeground(gc1, gi.foreground);
+        set_foreground(gi.background);
+        fill_cells(curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
+        set_foreground(gi.foreground);
         break;
 
     case 'K':                  /* erase to end of line */
-        GrSetGCForeground(gc1, gi.background);
-        GrFillRect(w1, gc1, curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
-        GrSetGCForeground(gc1, gi.foreground);
+        set_foreground(gi.background);
+        fill_cells(curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
+        set_foreground(gi.foreground);
         break;
 
     case 'L':                  /* insert line */
@@ -402,14 +590,14 @@ esc1(unsigned char c)
     case 'd':                  /* erase beginning of display */
         /* w_setmode(win, bgmode); */
         if (cury > 0) {
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, 0, winw, cury * fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, 0, winw, cury * fonh);
+            set_foreground(gi.foreground);
         }
         if (curx > 0) {
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, cury * fonh, curx * fonw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, cury * fonh, curx * fonw, fonh);
+            set_foreground(gi.foreground);
         }
         break;
 
@@ -432,32 +620,32 @@ esc1(unsigned char c)
         break;
 
     case 'l':                  /* erase entire line */
-        GrSetGCForeground(gc1, gi.background);
-        GrFillRect(w1, gc1, 0, cury * fonh, winw, fonh);
-        GrSetGCForeground(gc1, gi.foreground);
+        set_foreground(gi.background);
+        fill_cells(0, cury * fonh, winw, fonh);
+        set_foreground(gi.foreground);
         curx = 0;
         break;
 
     case 'o':                  /* erase beginning of line */
         if (curx > 0) {
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, cury * fonh, curx * fonw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, cury * fonh, curx * fonw, fonh);
+            set_foreground(gi.foreground);
         }
         break;
 
     case 'p':                  /* enter reverse video mode */
         if (!ReverseMode) {
-            GrSetGCForeground(gc1, gi.background);
-            GrSetGCBackground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            set_background(gi.foreground);
             ReverseMode = 1;
         }
         break;
 
     case 'q':                  /* exit reverse video mode */
         if (ReverseMode) {
-            GrSetGCForeground(gc1, gi.foreground);
-            GrSetGCBackground(gc1, gi.background);
+            set_foreground(gi.foreground);
+            set_background(gi.background);
             ReverseMode = 0;
         }
         break;
@@ -531,79 +719,79 @@ void
 rendition(int escvalue)
 {
     if (escvalue == 0) {                //reset to default
-        GrSetGCForeground(gc1, stdforeground);
-        GrSetGCBackground(gc1, stdbackground);
+        set_foreground(stdforeground);
+        set_background(stdbackground);
         ReverseMode = 0;
     } else if (escvalue == 7) {         //inverse
         if (!ReverseMode) {
-            GrSetGCForeground(gc1, gi.background);
-            GrSetGCBackground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            set_background(gi.foreground);
             ReverseMode = 1;
         }
     } else if (escvalue == 27) {        //inverse off
         if (ReverseMode) {
-            GrSetGCForeground(gc1, gi.foreground);
-            GrSetGCBackground(gc1, gi.background);
+            set_foreground(gi.foreground);
+            set_background(gi.background);
             ReverseMode = 0;
         }
     } else if ((escvalue > 29) && (escvalue < 38)) {
         switch (escvalue) {
         case 30:
-            GrSetGCForeground(gc1, BLACK);
+            set_foreground(BLACK);
             break;
         case 31:
-            GrSetGCForeground(gc1, RED);
+            set_foreground(RED);
             break;
         case 32:
-            GrSetGCForeground(gc1, GREEN);
+            set_foreground(GREEN);
             break;
         case 33:
-            GrSetGCForeground(gc1, BROWN);
+            set_foreground(BROWN);
             break;
         case 34:
-            GrSetGCForeground(gc1, BLUE);
+            set_foreground(BLUE);
             break;
         case 35:
-            GrSetGCForeground(gc1, MAGENTA);
+            set_foreground(MAGENTA);
             break;
         case 36:
-            GrSetGCForeground(gc1, CYAN);
+            set_foreground(CYAN);
             break;
         case 37:
-            GrSetGCForeground(gc1, WHITE);
+            set_foreground(WHITE);
             break;
         case 39:
-            GrSetGCForeground(gc1, stdforeground);
+            set_foreground(stdforeground);
             break;
         }
     } else if ((escvalue > 39) && (escvalue < 49)) {
         switch (escvalue) {
         case 40:
-            GrSetGCBackground(gc1, BLACK);
+            set_background(BLACK);
             break;
         case 41:
-            GrSetGCBackground(gc1, RED);
+            set_background(RED);
             break;
         case 42:
-            GrSetGCBackground(gc1, GREEN);
+            set_background(GREEN);
             break;
         case 43:
-            GrSetGCBackground(gc1, BROWN);
+            set_background(BROWN);
             break;
         case 44:
-            GrSetGCBackground(gc1, BLUE);
+            set_background(BLUE);
             break;
         case 45:
-            GrSetGCBackground(gc1, MAGENTA);
+            set_background(MAGENTA);
             break;
         case 46:
-            GrSetGCBackground(gc1, CYAN);
+            set_background(CYAN);
             break;
         case 47:
-            GrSetGCBackground(gc1, WHITE);
+            set_background(WHITE);
             break;
         case 49:
-            GrSetGCBackground(gc1, stdbackground);
+            set_background(stdbackground);
             break;
         }
     }
@@ -761,36 +949,36 @@ esc100(unsigned char c)
             //erase from current cursor to end of page / scrollbottom
             if (cury < scrollbottom - 1) {
                 //erase area below current line
-                GrSetGCForeground(gc1, gi.background);
-                GrFillRect(w1, gc1, 0, (cury + 1) * fonh, winw,
+                set_foreground(gi.background);
+                fill_cells(0, (cury + 1) * fonh, winw,
                            (scrollbottom - 1 - cury) * fonh);
-                GrSetGCForeground(gc1, gi.foreground);
+                set_foreground(gi.foreground);
             }
             //erase from cursor to end of line
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
+            set_foreground(gi.foreground);
             break;
         } else if (escvalue1 == 1) {
             //erase from home / scrolltop to cursor
             if (cury < scrollbottom - 1) {
                 //erase area from top to line above current line
-                GrSetGCForeground(gc1, gi.background);
-                GrFillRect(w1, gc1, 0, scrolltop, winw, (cury + 1) * fonh);
-                GrSetGCForeground(gc1, gi.foreground);
+                set_foreground(gi.background);
+                fill_cells(0, scrolltop, winw, (cury + 1) * fonh);
+                set_foreground(gi.foreground);
             }
             //erase from beginning of line to cursor position
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, cury * fonh, curx * fonw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, cury * fonh, curx * fonw, fonh);
+            set_foreground(gi.foreground);
             break;
         } else if (escvalue1 == 2) {
             //erase entire page - leave cursor untouched
             //GrClearWindow(w1, 0);
             //erase just the scrolling area
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, scrolltop, winw, (scrollbottom) * fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, scrolltop, winw, (scrollbottom) * fonh);
+            set_foreground(gi.foreground);
             break;
         }
         break;
@@ -798,21 +986,21 @@ esc100(unsigned char c)
     case 'K':                  /* erase to end of line */
         if (escvalue1 == 0) {
             //erase from current cursor to end of line
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
+            set_foreground(gi.foreground);
             break;
         } else if (escvalue1 == 1) {
             //erase from beginning of line to cursor
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, cury * fonh, curx * fonw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, cury * fonh, curx * fonw, fonh);
+            set_foreground(gi.foreground);
             break;
         } else if (escvalue1 == 2) {
             //erase entire line - leave cursor untouched
-            GrSetGCForeground(gc1, gi.background);
-            GrFillRect(w1, gc1, 0, cury * fonh, winw, fonh);
-            GrSetGCForeground(gc1, gi.foreground);
+            set_foreground(gi.background);
+            fill_cells(0, cury * fonh, winw, fonh);
+            set_foreground(gi.foreground);
             break;
         }
         break;
@@ -820,15 +1008,15 @@ esc100(unsigned char c)
     case 'P':                  /* erase after and including the cursor */
         if (escvalue1 == 0)
             escvalue1 = 1;
-        GrSetGCForeground(gc1, gi.background);
+        set_foreground(gi.background);
         //copy remaining chars on line to cursor position
-        GrCopyArea(w1, gc1, curx * fonw, cury * fonh,
-                   (col - curx - escvalue1) * fonw, fonh, w1,
-                   (curx + escvalue1) * fonw, cury * fonh, MWROP_COPY);
+        copy_cells(curx * fonw, cury * fonh,
+                   (col - curx - escvalue1) * fonw, fonh,
+                   (curx + escvalue1) * fonw, cury * fonh);
         //clear space at end of line
-        GrFillRect(w1, gc1, (col - escvalue1) * fonw, cury * fonh, (escvalue1) * fonw,
+        fill_cells((col - escvalue1) * fonw, cury * fonh, (escvalue1) * fonw,
                     fonh);
-        GrSetGCForeground(gc1, gi.foreground);
+        set_foreground(gi.foreground);
         break;
 
     case 'L':                  /* insert lines */
@@ -839,26 +1027,25 @@ esc100(unsigned char c)
         hide_cursor();
         //copy from cursor the number of lines down
         while (--yy >= y) {
-            GrCopyArea(w1, gc1, 0, (yy+escvalue1)*fonh, winw-0, fonh,
-                w1, 0, yy*fonh, MWROP_COPY);
+            copy_cells(0, (yy+escvalue1)*fonh, winw-0, fonh, 0, yy*fonh);
         }
         //clear number of lines starting at cursor position
-        GrSetGCForeground(gc1,gi.background);
-        GrFillRect(w1, gc1, 0, cury*fonh, winw, escvalue1*fonh);
-        GrSetGCForeground(gc1,gi.foreground);
+        set_foreground(gi.background);
+        fill_cells(0, cury*fonh, winw, escvalue1*fonh);
+        set_foreground(gi.foreground);
         break;
 
     case 'M':                   /* delete lines */
         if (escvalue1 == 0)
             escvalue1 = 1;
-        GrCopyArea(w1, gc1, 0, cury * fonh, winw,
-                   (scrollbottom - cury - escvalue1) * fonh, w1, 0,
-                   (cury + escvalue1) * fonh, MWROP_COPY);
+        copy_cells(0, cury * fonh, winw,
+                   (scrollbottom - cury - escvalue1) * fonh, 0,
+                   (cury + escvalue1) * fonh);
 
         //clear number of lines starting from scrollbottom up
-        GrSetGCForeground(gc1, gi.background);
-        GrFillRect(w1, gc1, 0, (scrollbottom - escvalue1) * fonh, winw, escvalue1 * fonh);
-        GrSetGCForeground(gc1, gi.foreground);
+        set_foreground(gi.background);
+        fill_cells(0, (scrollbottom - escvalue1) * fonh, winw, escvalue1 * fonh);
+        set_foreground(gi.foreground);
         break;
 
     case 'S':                  /* scroll page up number of lines */
@@ -1080,8 +1267,10 @@ esc0(unsigned char c)
                 curx = col - 1;
             else {
                 curx = 0;
-                if (++cury >= scrollbottom)
+                if (++cury >= scrollbottom) {
                     vscrollup(1);
+                    cury = scrollbottom - 1;
+                }
             }
         }
         break;
@@ -1205,13 +1394,17 @@ term(void)
              */
             if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                 hide_cursor();
+            else if (wevent.update.utype == GR_UPDATE_MAP ||
+                     wevent.update.utype == GR_UPDATE_MOVE)
+                check_offscreen();
             break;
 
         case GR_EVENT_TYPE_EXPOSURE:
             if (!gotexpose) {
                 GrRegisterInput(termfd);
                 gotexpose = GR_TRUE;
-            }
+            } else
+                expose(&wevent.exposure);
             break;
 
         case GR_EVENT_TYPE_FDINPUT:
@@ -1223,6 +1416,10 @@ term(void)
                     printc(buf[l]);
                 }
                 sflush();
+                if (redraw) {
+                    redraw = 0;
+                    draw_rows(0, row);
+                }
             }
             break;
         case GR_EVENT_TYPE_NONE:
@@ -1744,8 +1941,9 @@ main(int argc, char **argv)
 
     c1 = GrNewCursor(7, 7, 3, 3, stdforeground, stdbackground, bitmap1fg, bitmap1bg);
     GrSetWindowCursor(w1, c1);
-    GrSetGCForeground(gc1, stdforeground);
-    GrSetGCBackground(gc1, stdbackground);
+    set_foreground(stdforeground);
+    set_background(stdbackground);
+    init_cells();
     GrGetWindowInfo(w1, &wi);
     GrGetGCInfo(gc1, &gi);
 
