@@ -1894,6 +1894,11 @@ GsOpenSocket(void)
 	/* Start listening on the socket: */
 	if(listen(un_sock, 5) == -1)
 		return -1;
+
+#if ELKS
+	/* write the new file completely, in case the system is just turned off*/
+	sync();
+#endif
 	return 1;
 }
 
@@ -1904,6 +1909,9 @@ GsCloseSocket(void)
 		close(un_sock);
 	un_sock = -1;
 	unlink(GR_NAMED_SOCKET);
+#if ELKS
+	sync();
+#endif
 }
 
 /*

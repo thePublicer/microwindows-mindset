@@ -312,6 +312,22 @@ CheckErrorEvent(GR_EVENT *ep)
 	}
 }
 
+#if UNIX && AUTO_START_SERVER
+/* start the Nano-X server*/
+static void
+StartServer(void)
+{
+	if (!access(BIN_NANOX, F_OK)) {
+		EPRINTF("Starting %s\n", BIN_NANOX);
+		if (vfork() == 0) {
+			execl(BIN_NANOX, BIN_NANOX, NULL);
+			_exit(1);
+		}
+	} else
+		EPRINTF("Can't autostart %s\n", BIN_NANOX);
+}
+#endif
+
 /**
  * Open a connection to the graphics server.
  *
@@ -326,6 +342,9 @@ GrOpen(void)
 	nxOpenReq	req;
 	int		tries;
 	int		ret = 0;
+#if UNIX && AUTO_START_SERVER
+	int		started = 0;
+#endif
 #if ADDR_FAM == AF_INET
 	struct sockaddr_in name;
 	struct hostent *he;
@@ -350,14 +369,8 @@ GrOpen(void)
 #if UNIX && AUTO_START_SERVER
 	/* check if Nano-X server running, and start if not */
 	if (access(GR_NAMED_SOCKET, F_OK) < 0) {
-		if (!access(BIN_NANOX, F_OK)) {
-		    EPRINTF("Starting %s\n", BIN_NANOX);
-			if (vfork() == 0) {
-				execl(BIN_NANOX, BIN_NANOX, NULL);
-				exit(1);
-			}
-		} else
-		    EPRINTF("Can't autostart %s\n", BIN_NANOX);
+		StartServer();
+		started = 1;
 	}
 #endif
 
@@ -399,6 +412,17 @@ GrOpen(void)
 		if (ret >= 0)
 			break;
 		GrDelay(200);
+#if UNIX && AUTO_START_SERVER
+		/*
+		 * The socket is left on the disk when the system is turned off while
+		 * Nano-X runs. Start the server, which replaces it, if none answers.
+		 */
+		if (tries == 3 && !started) {
+			StartServer();
+			started = 1;
+			tries = 0;
+		}
+#endif
 		/*if (tries > 1)
 			EPRINTF("nxclient: retry connect attempt %d\n", tries);*/
 	}
