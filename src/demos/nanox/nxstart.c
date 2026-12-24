@@ -162,6 +162,18 @@ main(int argc,char **argv)
 		return 1;
 	}
 
+#if ELKS
+	/* list only installed programs*/
+	struct app_info *dst = Apps;
+	for(act = Apps; act->app_id[0] != '\0'; act++) {
+		if (act->app_path[0] == '/' && access(act->app_path, X_OK) < 0)
+			continue;
+		if (dst != act)
+			*dst = *act;
+		dst++;
+	}
+	dst->app_id[0] = '\0';
+#endif
 	for(act = Apps; act->app_id[0] != '\0'; act++) {
 		width = MWMAX(width, strlen(act->app_id));
 		num_apps++;

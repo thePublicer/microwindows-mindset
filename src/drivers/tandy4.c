@@ -129,13 +129,19 @@ static void blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
     int backward = d==s && (dy>sy || (dy==sy && dx>sx));
     if (op>MWROP_SIMPLE_MAX) op=MWROP_COPY;
     if (op == MWROP_COPY && d == s && (d->flags & PSF_SCREEN) &&
-        dx == sx && !((dx | w) & 1)) {
+        dx == sx) {
+        MWCOORD first = (dx + 1) >> 1;          /* whole bytes in the row */
+        MWCOORD bytes = ((dx + w) >> 1) - first;
         if (dy == sy) return;
         if (!rowoff_ready) rowoff_init();
         for (j = 0; j < h; ++j) {
             y = dy > sy ? h - 1 - j : j;
-            copy_screen_row(rowoff[dy+y] + (dx >> 1),
-                            rowoff[sy+y] + (sx >> 1), w >> 1);
+            if ((dx & 1) && w > 0)              /* single pixels at the edges */
+                putpixel(d, dx, dy+y, readpixel(s, dx, sy+y), op);
+            if (bytes > 0)
+                copy_screen_row(rowoff[dy+y] + first, rowoff[sy+y] + first, bytes);
+            if (((dx + w) & 1) && (w > 1 || !(dx & 1)))
+                putpixel(d, dx+w-1, dy+y, readpixel(s, dx+w-1, sy+y), op);
         }
         return;
     }

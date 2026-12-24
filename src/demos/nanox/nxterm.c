@@ -1702,6 +1702,12 @@ main(int argc, char **argv)
     /* regFont = GrCreateFontEx(GR_FONT_OEM_FIXED, 0, 0, NULL); */
     /* boldFont = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL); */
     GrGetFontInfo(regFont, &fi);
+    /* fit on small screens, leaving room for border and title*/
+    if (col > (si.cols - 4) / fi.maxwidth)
+        col = (si.cols - 4) / fi.maxwidth;
+    if (row > (si.rows - 30) / fi.height)
+        row = (si.rows - 30) / fi.height;
+    scrollbottom = row;
     winw = col * fi.maxwidth;
     winh = row * fi.height;
     w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
@@ -1767,6 +1773,17 @@ main(int argc, char **argv)
     setenv("COLUMNS", sbuf, 1);
     sprintf(sbuf, "%d", row);
     setenv("LINES", sbuf, 1);
+#endif
+
+#if ELKS
+    if (col != stdcol) {
+        static char cols[14], lines[12];        /* no setenv on ELKS */
+
+        sprintf(cols, "COLUMNS=%d", col);
+        putenv(cols);
+        sprintf(lines, "LINES=%d", row);
+        putenv(lines);
+    }
 #endif
 
     /* create pty, SIGCHLD handler set afterwards in case of grantpt() called */

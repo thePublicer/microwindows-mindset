@@ -12,8 +12,13 @@
 #include <string.h>
 #include "nano-X.h"
 
+#if SCREEN_MINDSET
+#define MAPW    310		/* fit on 320x200*/
+#define MAPH    168
+#else
 #define MAPW    400
 #define MAPH    240
+#endif
 #if ELKS
 #define	MAPFILE	"/lib/nxworld.map"
 #else

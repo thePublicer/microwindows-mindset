@@ -765,10 +765,15 @@ void init_game(nstate *state)
 		exit(1);
 	}
 	GrGetScreenInfo(&si);
+#if SCREEN_MINDSET
+	WELL_HEIGHT = 22;		/* smaller blocks*/
+	WELL_VISIBLE_HEIGHT = 20;
+#else
 	if (si.rows <= 200) {		/* CGA */
 		WELL_HEIGHT = 18;
 		WELL_VISIBLE_HEIGHT = 16;
 	}
+#endif
 
 	state->main_window = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Tetris",
 					GR_ROOT_WINDOW_ID, -1, -1,

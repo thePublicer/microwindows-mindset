@@ -26,9 +26,17 @@
 #include "tmt.h"
 
 /* Default terminal size */
+#if SCREEN_MINDSET      /* fit on 320x200 */
+#define STDCOL 52
+#else
 #define STDCOL 80
+#endif
 #if ELKS
+#if SCREEN_MINDSET
+#define STDROW 13
+#else
 #define STDROW 25
+#endif
 #define KBDBUF 1024
 #else
 #define STDROW 50
@@ -577,6 +585,11 @@ main(int argc, char **argv)
     sprintf(sbuf, "%d", row);
     setenv("LINES", sbuf, 1);
     setenv("TERM", "xterm", 1);
+#endif
+
+#if SCREEN_MINDSET
+    putenv("COLUMNS=52");
+    putenv("LINES=13");
 #endif
 
     /* Create PTY */

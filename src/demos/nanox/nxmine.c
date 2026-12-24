@@ -19,7 +19,11 @@
 
 #define	MINSIZE		3		/* minimum size of board */
 #define MAXSIZE		30		/* maximum size of board */
+#if SCREEN_MINDSET
+#define SIZE		10		/* default size of playing board */
+#else
 #define SIZE		15		/* default size of playing board */
+#endif
 #define	MINEPERCENT	15		/* default percentage of mines */
 #define	SAVEFILE	"nxmine.sav"	/* default save file name */
 #define MAGIC		649351261	/* magic number in save files */
@@ -27,7 +31,18 @@
 
 #define FULLSIZE	(MAXSIZE + 2)	/* board size including borders */
 
-#if __ECOS
+#if SCREEN_MINDSET
+/* 320x200 screen values*/
+#define	BOARDGAP	2		/* millimeter gap around board */
+#define	RIGHTGAP	10		/* mm gap between board, right side */
+#define	BUTTONGAP	15		/* mm gap between buttons */
+#define	STATUSGAP	15		/* mm gap between buttons and status */
+
+#define	BUTTONWIDTH	80		/* width of buttons (pixels) */
+#define	BUTTONHEIGHT	13		/* height of buttons (pixels) */
+#define	RIGHTSIDE	105		/* pixels to guarantee for right side */
+#define	BOARDBORDER	2		/* border size around board */
+#elif __ECOS
 /* 240x320 screen values*/
 #define	BOARDGAP	2		/* millimeter gap around board */
 #define	RIGHTGAP	2		/* mm gap between board, right side */
@@ -421,8 +436,13 @@ main(int argc,char **argv)
 	/*
 	 * Create the main window which will contain all the others.
 	 */
+#if SCREEN_MINDSET
+	COLS = si.cols - 10;
+	ROWS = si.rows - 32;
+#else
 	COLS = si.cols - 50;
 	ROWS = si.rows - 120;
+#endif
 	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Landmine", GR_ROOT_WINDOW_ID,
 		0, 0, COLS, ROWS, BLACK);
  
@@ -882,11 +902,11 @@ drawstatus(void)
 	printline(7, "Lost games: %3d\n", games0[index]);
 
 	if (games) {
-		printline(9, "Legs/game: %3d.%03d\n", score / games,
-			((score * 1000) / games) % 1000);
+		printline(9, "Legs/game: %3d.%03d\n", (int)(score / games),
+			(int)(((score * 1000) / games) % 1000));
 
-		printline(10, "Steps/game:%3d.%03d\n", allsteps / games,
-			((allsteps * 1000) / games) % 1000);
+		printline(10, "Steps/game:%3d.%03d\n", (int)(allsteps / games),
+			(int)(((allsteps * 1000) / games) % 1000));
 	}
 }
 
@@ -909,6 +929,9 @@ static void printline(GR_COORD row, char * fmt, ...)
 	va_end(ap);
 
 	if (row >= 0) {
+#if SCREEN_MINDSET
+		row -= (row > 4) + (row > 8);	/* no room for empty lines*/
+#endif
 		charxpos = 0;
 		charypos = charheight * row + charheight - 1;
 	}

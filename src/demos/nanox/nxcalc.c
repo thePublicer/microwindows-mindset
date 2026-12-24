@@ -16,7 +16,11 @@
 #endif
 
 #define WIN_W  160
+#if SCREEN_MINDSET
+#define WIN_H  168      /* fit on 320x200 */
+#else
 #define WIN_H  200
+#endif
 #define DISP_H 35
 
 static GR_WINDOW_ID win;
