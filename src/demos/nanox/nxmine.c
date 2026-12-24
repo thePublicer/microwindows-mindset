@@ -512,6 +512,12 @@ main(int argc,char **argv)
 	GrSetGCForeground(cleargc, BLUE);
 	GrSetGCForeground(redgc, RED);
 	GrSetGCForeground(greengc, GREEN);
+#if SCREEN_MINDSET
+	if (si.ncolors <= 4) {		/* dark colors would be black*/
+		GrSetGCForeground(redgc, WHITE);
+		GrSetGCForeground(greengc, WHITE);
+	}
+#endif
 	GrSetGCForeground(statgc, GRAY);
 	GrSetGCForeground(delaygc, BLACK);
 	GrSetGCForeground(blackgc, BLACK);

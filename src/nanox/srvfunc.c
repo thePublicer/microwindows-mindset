@@ -3615,6 +3615,15 @@ GrGetSysColor(int index)
 	SERVER_LOCK();
 	if(index >= 0 && index < MAXSYSCOLORS)
 		color = nxSysColors[index];
+#if SCREEN_MINDSET
+	/* with 4 colors, the title bar and its text would have the same gray*/
+	if (scrdev.ncolors == 4) {
+		if (index == GR_COLOR_ACTIVECAPTION)
+			color = GR_RGB(0, 0, 255);
+		else if (index == GR_COLOR_ACTIVECAPTIONTEXT)
+			color = GR_RGB(255, 255, 255);
+	}
+#endif
 	SERVER_UNLOCK();
 	return color;
 }

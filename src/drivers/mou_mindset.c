@@ -24,6 +24,7 @@
 static int	port_a;		/* mouse is in port A*/
 static int	buttons;	/* current MWBUTTON_xxx*/
 static int	xrel, yrel;	/* movement not yet read*/
+static int	yrest;		/* less than a pixel down*/
 
 static int	MOU_Open(MOUSEDEVICE *pmd);
 static void	MOU_Close(void);
@@ -126,9 +127,14 @@ MOU_Read(MWCOORD *dx, MWCOORD *dy, MWCOORD *dz, int *bptr)
 	MOU_Poll();
 	*dx = xrel;
 	*dy = yrel;
+	xrel = yrel = 0;
+	if (scrdev.xres == 640 && scrdev.yres == 200) {	/* pixels are twice as high*/
+		*dy += yrest;
+		yrest = *dy % 2;
+		*dy /= 2;
+	}
 	*dz = 0;
 	*bptr = buttons;
-	xrel = yrel = 0;
 	return MOUSE_RELPOS;
 }
 

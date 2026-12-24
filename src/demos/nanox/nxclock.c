@@ -15,8 +15,10 @@
 /* If you need a clock bigger than 200x200 you will need to re-write the trig *
  * to use longs. (Only applies under ELKS I think. */
 #if SCREEN_MINDSET
-#define CWIDTH		150		/* fit on 320x200*/
-#define CHEIGHT		150
+#define CWIDTH		cwidth
+#define CHEIGHT		cheight
+static int cwidth = 150;		/* fit on 320x200*/
+static int cheight = 150;
 #else
 #define CWIDTH		200
 #define CHEIGHT		200
@@ -67,6 +69,16 @@ main(int ac, char **av)
 		return 1;
 	}
 	
+#if SCREEN_MINDSET
+	GR_SCREEN_INFO	si;
+
+	GrGetScreenInfo(&si);
+	if (si.rows == 400)
+		cwidth = cheight = 200;
+	else if (si.cols == 640)
+		cwidth = 300;		/* pixels are twice as high*/
+#endif
+
 	/* create window*/
 	w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Clock", GR_ROOT_WINDOW_ID,
 		-1, -1, CWIDTH, CHEIGHT, GrGetSysColor(GR_COLOR_WINDOW));
@@ -205,9 +217,9 @@ do_exposure(GR_EVENT_EXPOSURE *ep)
 			l = 0;
 		}
 		GrLine(w1, gc2,
-			midx + (((midx - 3) * bsin(i * 6)) >> 8), 
+			midx + (((long)(midx - 3) * bsin(i * 6)) >> 8),
 			midy + (((midy - 3) * bcos(i * 6)) >> 8), 
-			midx + (((midx - 3 - l) * bsin(i * 6)) >> 8), 
+			midx + (((long)(midx - 3 - l) * bsin(i * 6)) >> 8),
 			midy + (((midy - 3 - l) * bcos(i * 6)) >> 8));
 	}
 
@@ -222,35 +234,35 @@ void draw_time(int hour, int minutes, int sec, GR_GC_ID gc)
 	GR_COORD	midy = CHEIGHT / 2;
 
 	GrLine(w1, gc1,
-		midx + (((midx - 8 - midx / 10) * bsin(ls)) >> 8), 
+		midx + (((long)(midx - 8 - midx / 10) * bsin(ls)) >> 8),
 		midy - (((midy - 8 - midy / 10) * bcos(ls)) >> 8), 
-		midx + (((midx - 8 - midx / 4) * bsin(ls)) >> 8), 
-		midy - (((midy - 8 - midx / 4) * bcos(ls)) >> 8));
+		midx + (((long)(midx - 8 - midx / 4) * bsin(ls)) >> 8),
+		midy - (((midy - 8 - midy / 4) * bcos(ls)) >> 8));
 	GrLine(w1, gc2,
-		midx + (((midx - 8 - midx / 10) * bsin(sec)) >> 8), 
+		midx + (((long)(midx - 8 - midx / 10) * bsin(sec)) >> 8),
 		midy - (((midy - 8 - midy / 10) * bcos(sec)) >> 8), 
-		midx + (((midx - 8 - midx / 4) * bsin(sec)) >> 8), 
-		midy - (((midy - 8 - midx / 4) * bcos(sec)) >> 8));
+		midx + (((long)(midx - 8 - midx / 4) * bsin(sec)) >> 8),
+		midy - (((midy - 8 - midy / 4) * bcos(sec)) >> 8));
 	if ((lm != minutes) || (ls == minutes)) {
 		GrLine(w1, gc1,
-			midx + (((midx - 8 - midx / 10) * bsin(lm)) >> 8), 
+			midx + (((long)(midx - 8 - midx / 10) * bsin(lm)) >> 8),
 			midy - (((midy - 8 - midy / 10) * bcos(lm)) >> 8), 
-			midx + (((midx / 5) * bsin(lm)) >> 8), 
+			midx + (((long)(midx / 5) * bsin(lm)) >> 8),
 			midy - (((midy / 5) * bcos(lm)) >> 8));
 		GrLine(w1, gc2,
-			midx + (((midx - 8 - midx / 10) * bsin(minutes)) >> 8), 
+			midx + (((long)(midx - 8 - midx / 10) * bsin(minutes)) >> 8),
 			midy - (((midy - 8 - midy / 10) * bcos(minutes)) >> 8), 
-			midx + (((midx / 5) * bsin(minutes)) >> 8), 
+			midx + (((long)(midx / 5) * bsin(minutes)) >> 8),
 			midy - (((midy / 5) * bcos(minutes)) >> 8));
 		GrLine(w1, gc1,
-			midx + (((midx - 8 - midx / 2) * bsin(lh)) >> 8), 
+			midx + (((long)(midx - 8 - midx / 2) * bsin(lh)) >> 8),
 			midy - (((midy - 8 - midy / 2) * bcos(lh)) >> 8), 
-			midx + (((midx / 5) * bsin(lh)) >> 8), 
+			midx + (((long)(midx / 5) * bsin(lh)) >> 8),
 			midy - (((midy / 5) * bcos(lh)) >> 8));
 		GrLine(w1, gc2,
-			midx + (((midx - 8 - midx / 2) * bsin(hour)) >> 8), 
+			midx + (((long)(midx - 8 - midx / 2) * bsin(hour)) >> 8),
 			midy - (((midy - 8 - midy / 2) * bcos(hour)) >> 8), 
-			midx + (((midx / 5) * bsin(hour)) >> 8), 
+			midx + (((long)(midx / 5) * bsin(hour)) >> 8),
 			midy - (((midy / 5) * bcos(hour)) >> 8));
 	}
 	lh = hour;

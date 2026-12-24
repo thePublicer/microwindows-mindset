@@ -16,7 +16,9 @@
 
 #if MSDOS | ELKS
 #define NOSTDPAL8
+#if !SCREEN_MINDSET		/* in mindset12.c*/
 #define NOSTDPAL2
+#endif
 #endif
 
 /*
@@ -387,7 +389,19 @@ GdFindColor(PSD psd, MWCOLORVAL c)
 
 #if MW_FEATURE_PALETTE
 	/* search palette for closest match*/
+#if SCREEN_MINDSET
+	{
+		MWPIXELVAL pixel = GdFindNearestColor(gr_palette, (int)psd->ncolors, c);
+
+		/* with 2 or 4 colors, don't let bright red, green or blue become black*/
+		if (pixel == 0 && psd->ncolors <= 4 &&
+		    (REDVALUE(c) > 192 || GREENVALUE(c) > 192 || BLUEVALUE(c) > 192))
+			pixel = 1;
+		return pixel;
+	}
+#else
 	return GdFindNearestColor(gr_palette, (int)psd->ncolors, c);
+#endif
 #else
 	return 0;
 #endif

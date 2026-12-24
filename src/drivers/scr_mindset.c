@@ -1,17 +1,22 @@
 /*
  * Mindset Screen Driver for ELKS
- *	For the Mindset (M1001) and Mindset II, 16 color, 320x200 resolution
+ *	For the Mindset (M1001) and Mindset II
  *	Uses the graphics BIOS, INT EFh, for mode and palette.
+ *
+ * environ var    default   allowed
+ * MODE           320x200   320x200 (16 colors), 640x200 (4 colors),
+ *                          640x400 (2 colors, interlaced)
  *
  * This driver is based on the Tandy driver, scr_tandy.c, and shares its drawing
  * routines in tandy4.c. The mode has the same packed pixels, high nibble first,
- * but the rows follow each other in memory.
+ * but the rows follow each other in memory. The other modes use mindset12.c.
  *
  *	Copyright (c) 1999 Greg Haerr <greg@censoft.com>
  */
 
 #include <linuxmt/ntty.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include "device.h"
 #include "vgaplan4.h"
@@ -25,6 +30,8 @@
 #define GET_BUFFER	0x0E00
 
 #define MODE_320x200x16	2
+#define MODE_640x200x4	4
+#define MODE_640x400x2	6
 
 /* Mindset driver entry points*/
 static PSD  MINDSET_open(PSD psd);
@@ -35,7 +42,7 @@ static void MINDSET_setpalette(PSD psd, int first, int count, MWPALENTRY *pal);
 unsigned int tandy_screen_segment;	/* used by tandy4.c */
 static int console_fd;			/* console locked for graphics*/
 
-/* The memory blitter reads packed, high-nibble-first 4bpp rows.*/
+/* Memory surfaces have packed pixels like the screen, in rows of whole dwords.*/
 int
 GdCalcMemGCAlloc(PSD psd, int width, int height, int planes, int bpp,
 	unsigned int *size, unsigned int *pitch)
@@ -45,9 +52,9 @@ GdCalcMemGCAlloc(PSD psd, int width, int height, int planes, int bpp,
 	*size = *pitch = 0;
 	if (!planes) planes = psd->planes;
 	if (!bpp) bpp = psd->bpp;
-	if (planes != 1 || bpp != 4 || width <= 0 || height <= 0)
+	if (planes != 1 || bpp != scrdev.bpp || width <= 0 || height <= 0)
 		return 0;
-	row = (((unsigned int)width + 7) / 8) * 4;
+	row = (((unsigned int)width * bpp + 31) / 32) * 4;
 	if ((unsigned int)height > 32767U / row)	/* size is an int*/
 		return 0;
 	*pitch = row;
@@ -59,7 +66,7 @@ static MWBOOL
 MINDSET_mapmemgc(PSD psd, MWCOORD w, MWCOORD h, int planes, int bpp,
 	MWIMGDATFMT format, unsigned int pitch, int size, void *pixels)
 {
-	if (planes != 1 || bpp != 4 || format != MWIF_PAL4 || psd->palsize > 16)
+	if (planes != 1 || bpp != scrdev.bpp || format != scrdev.data_format || psd->palsize > 16)
 		return 0;
 	return gen_mapmemgc(psd, w, h, planes, bpp, format, pitch, size, pixels);
 }
@@ -102,9 +109,11 @@ gbios(unsigned int ax, unsigned int bx, unsigned int cx, unsigned int dx, unsign
 static PSD
 MINDSET_open(PSD psd)
 {
-	extern PSUBDRIVER tandyplan4[4];
+	extern PSUBDRIVER tandyplan4[4], memplan4[4];
 	extern int tandy_init(PSD);
-	unsigned int mode;
+	extern PSUBDRIVER mindset12_init(PSD);
+	char *modestr = getenv("MODE");
+	unsigned int mode, newmode;
 
 	/*
 	 * Lock console, kernel saves the text and restores it when we end.
@@ -118,26 +127,44 @@ MINDSET_open(PSD psd)
 		return NULL;
 	}
 
-	gbios(SET_MODE | MODE_320x200x16, 0, 0, 0, NULL);
+	psd->xres = 640;
+	psd->yres = 200;
+	if (modestr && !strcmp(modestr, "640x400")) {
+		newmode = MODE_640x400x2;
+		psd->yres = 400;
+		psd->bpp = 1;
+		psd->data_format = MWIF_PAL1;
+	} else if (modestr && !strcmp(modestr, "640x200")) {
+		newmode = MODE_640x200x4;
+		psd->bpp = 2;
+		psd->data_format = MWIF_PAL2;
+	} else {
+		newmode = MODE_320x200x16;
+		psd->xres = 320;
+		psd->bpp = 4;
+		psd->data_format = MWIF_PAL4;
+	}
+
+	gbios(SET_MODE | newmode, 0, 0, 0, NULL);
 	gbios(GET_MODE, 0, 0, 0, &mode);
-	if ((mode & 0xFF) != MODE_320x200x16) {
+	if ((mode & 0xFF) != newmode) {
 		MINDSET_close(psd);
 		EPRINTF("Mindset: BIOS did not enter graphics mode\n");
 		return NULL;
 	}
 	tandy_screen_segment = gbios(GET_BUFFER, 0, 0, 0, NULL);
 
-	psd->xres = psd->xvirtres = 320;
-	psd->yres = psd->yvirtres = 200;
+	psd->xvirtres = psd->xres;
+	psd->yvirtres = psd->yres;
 	psd->planes = 1;
 	psd->pixtype = MWPF_PALETTE;
 	psd->flags = PSF_SCREEN;
-	psd->bpp = 4;
-	psd->ncolors = 16;
-	psd->data_format = MWIF_PAL4;
+	psd->ncolors = 1 << psd->bpp;
+	if (psd->bpp == 4)
+		tandy_init(psd);	/* sets psd->pitch*/
+	else
+		tandyplan4[0] = memplan4[0] = mindset12_init(psd);
 	set_subdriver(psd, tandyplan4[0]);
-
-	tandy_init(psd);		/* sets psd->pitch*/
 	return psd;
 }
 
@@ -159,9 +186,8 @@ MINDSET_getscreeninfo(PSD psd, PMWSCREENINFO psi)
 	psi->pixtype = psd->pixtype;
 	psi->fonts = NUMBER_FONTS;
 
-	/* 320x200 */
-	psi->xdpcm = 13;	/* assumes screen width of 24 cm*/
-	psi->ydpcm = 11;	/* assumes screen height of 18 cm*/
+	psi->xdpcm = psd->xvirtres / 24;	/* assumes screen width of 24 cm*/
+	psi->ydpcm = psd->yvirtres / 18;	/* assumes screen height of 18 cm*/
 }
 
 /*

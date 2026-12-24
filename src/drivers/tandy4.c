@@ -5,7 +5,8 @@
  * Deliberately does not program page registers or claim conventional RAM.
  * Also used for the Mindset's 320x200x16 mode, which has the same pixels
  * without the banks, at B800h (SCREEN_MINDSET). There the graphics coprocessor
- * (GCP) fills and copies rectangles, using the graphics BIOS.
+ * (GCP) fills and copies rectangles, using the graphics BIOS. mindset12.c uses
+ * these routines too, for the modes with 2 and 4 colors.
  */
 #include "device.h"
 #include "vgaplan4.h"
@@ -84,11 +85,12 @@ static void gcp_blt(unsigned ax, unsigned *params, unsigned flags)
         : "+a"(ax), "+b"(bx), "+c"(cx), "+d"(dx), "+S"(si), "+D"(di)
         : : "cc", "memory");
 }
-static void gcp_fill(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h, MWPIXELVAL c)
+/* pattern is a word of pixels */
+void gcp_fill(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h, unsigned pattern)
 {
     static unsigned params[5];
 
-    params[0] = (unsigned)(c & 15) * 0x1111;
+    params[0] = pattern;
     params[1] = x;
     params[2] = y;
     params[3] = w;
@@ -115,6 +117,26 @@ static void gcp_copy(MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
     params[9] = 0xFFFF;
     gcp_blt(0x0800, params,             /* BLT COPY, bottom to top when moving down */
         ((s->flags & PSF_SCREEN) && dy > sy) ? 3 : 0);
+}
+/* copy a rectangle to the screen, returns 0 if the GCP can't */
+int gcp_blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
+             PSD s, MWCOORD sx, MWCOORD sy)
+{
+    MWCOORD x, i, step;
+
+    if (!(d->flags & PSF_SCREEN) || w <= 0 || h <= 0 ||
+        (!(s->flags & PSF_SCREEN) && (((unsigned)s->addr | s->pitch) & 1)))
+        return 0;
+    if ((s->flags & PSF_SCREEN) && dy == sy && dx > sx) {
+        /* to the right in the same rows: in strips that don't overlap, from the right */
+        step = dx - sx;
+        for (x = w; x > 0; x -= i) {
+            i = x < step ? x : step;
+            gcp_copy(dx+x-i, dy, i, h, s, sx+x-i, sy);
+        }
+    } else if (dx != sx || dy != sy || d != s)
+        gcp_copy(dx, dy, w, h, s, sx, sy);
+    return 1;
 }
 static void fill_screen_row(unsigned dst, unsigned bytes, unsigned value)
 {
@@ -181,7 +203,7 @@ static void vline(PSD p, MWCOORD x, MWCOORD y, MWCOORD end, MWPIXELVAL c)
 static void fillrect(PSD p, MWCOORD x1, MWCOORD y1, MWCOORD x2, MWCOORD y2, MWPIXELVAL c)
 {
     if ((p->flags & PSF_SCREEN) && gr_mode == MWROP_COPY && y2 > y1 && x2 >= x1)
-        gcp_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, c);
+        gcp_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, (unsigned)(c & 15) * 0x1111);
     else
         gen_fillrect(p, x1, y1, x2, y2, c);
 }
@@ -223,19 +245,8 @@ static void blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
     int backward = d==s && (dy>sy || (dy==sy && dx>sx));
     if (op>MWROP_SIMPLE_MAX) op=MWROP_COPY;
 #if SCREEN_MINDSET
-    if (op == MWROP_COPY && !transparent && (d->flags & PSF_SCREEN) && w > 0 && h > 0 &&
-        ((s->flags & PSF_SCREEN) || !(((unsigned)s->addr | s->pitch) & 1))) {
-        if ((s->flags & PSF_SCREEN) && dy == sy && dx > sx) {
-            /* to the right in the same rows: in strips that don't overlap, from the right */
-            MWCOORD step = dx - sx;
-            for (x = w; x > 0; x -= i) {
-                i = x < step ? x : step;
-                gcp_copy(dx+x-i, dy, i, h, s, sx+x-i, sy);
-            }
-        } else if (dx != sx || dy != sy || d != s)
-            gcp_copy(dx, dy, w, h, s, sx, sy);
+    if (op == MWROP_COPY && !transparent && gcp_blit(d, dx, dy, w, h, s, sx, sy))
         return;
-    }
 #endif
     if (op == MWROP_COPY && d == s && (d->flags & PSF_SCREEN) &&
         dx == sx) {

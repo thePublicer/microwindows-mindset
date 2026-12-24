@@ -171,6 +171,15 @@ main(int argc, char **argv)
 		return 1;
 
 	GrGetScreenInfo(&si);
+#if SCREEN_MINDSET
+	if (si.ncolors <= 4) {		/* dark colors would be black*/
+		int i;
+
+		for (i = 0; i < sizeof(code_colors)/sizeof(code_colors[0]); i++)
+			if (code_colors[i] != BLACK)
+				code_colors[i] = WHITE;
+	}
+#endif
 
 #if __ECOS	/* 240x320 screen*/
 	COLS = si.cols - 10;
