@@ -24,13 +24,14 @@
  */
 
 /* set polygon fill routine*/
-#define EDGEPOLYFILL	1	/* edge table, malloc, qsort*/
+#define EDGEPOLYFILL	MW_FEATURE_SHAPES	/* edge table, malloc, qsort*/
 #define X11POLYFILL	0	/* X11-derived polygon fill*/
 #define BASICPOLYFILL	0	/* very basic, small polygon fill*/
 
 /* extern definitions*/
 extern int 	  gr_mode; 	      /* drawing mode */
 extern int gr_fillmode;
+extern uint32_t gr_dashcount;
 
 /**
  * Draw a polygon in the foreground color, applying clipping if necessary.
@@ -59,8 +60,14 @@ GdPoly(PSD psd, int count, MWPOINT *points)
   while (count-- > 1) {
 	if (didline && (gr_mode == MWROP_XOR))
 		drawpoint(psd, points->x, points->y);
-	/* note: change to drawline*/
-	GdLine(psd, points[0].x, points[0].y, points[1].x, points[1].y, TRUE);
+	/* the next pixel, the last one is drawn already*/
+	if (didline && gr_mode == MWROP_COPY && !gr_dashcount &&
+	    (unsigned)(points[1].x - points[0].x + 1) <= 2 &&
+	    (unsigned)(points[1].y - points[0].y + 1) <= 2)
+		drawpoint(psd, points[1].x, points[1].y);
+	else
+		/* note: change to drawline*/
+		GdLine(psd, points[0].x, points[0].y, points[1].x, points[1].y, TRUE);
 	points++;
 	didline = TRUE;
   }

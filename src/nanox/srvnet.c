@@ -39,6 +39,16 @@ extern	int		un_sock;
 extern	GR_CLIENT	*root_client;
 extern	int		current_fd;
 
+#if ELKS
+/*
+ * Requests are read ahead, as a system call takes longer than most requests. All that was
+ * read is handled before the next select(), so this only ever has data of one client.
+ */
+static char inbuf[128];			/* the kernel's socket buffer is no larger*/
+static int inpos;
+static int incount;			/* bytes left at inpos*/
+#endif
+
 static int GsWriteType(int,short);
 
 /*
@@ -632,7 +642,7 @@ GrFillRectWrapper(void *r)
 static void
 GrPolyWrapper(void *r)
 {
-#if MW_FEATURE_SHAPES
+#if MW_FEATURE_POLYLINE
 	nxPolyReq *req = r;
 	int        count;
 
@@ -2154,6 +2164,10 @@ GsDropClient(int fd)
 
 	if((client = GsFindClient(fd))) { /* If it exists */
 		close(fd);	/* Close the socket */
+#if ELKS
+		if (fd == current_fd)
+			incount = 0;	/* drop its requests*/
+#endif
 
 		GsDestroyClientResources(client);
 		if(client == root_client)
@@ -2194,6 +2208,20 @@ GsRead(int fd, void *buf, int c)
 	n = 0;
 
 	while(n < c) {
+#if ELKS
+		if (incount == 0 && c - n < sizeof(inbuf)) {
+			inpos = 0;
+			e = incount = read(fd, inbuf, sizeof(inbuf));
+			if (incount < 0)
+				incount = 0;
+		}
+		if (incount) {
+			e = MWMIN(incount, c - n);
+			memcpy((char *)buf + n, inbuf + inpos, e);
+			inpos += e;
+			incount -= e;
+		} else if (c - n >= sizeof(inbuf))
+#endif
 		e = read(fd, ((char *)buf) + n, c - n);
 		if(e <= 0) {
 			if (e == 0)
@@ -2248,6 +2276,9 @@ GsHandleClient(int fd)
 	char	buf[MAXREQUESTSZ];
 
 	current_fd = fd;
+#if ELKS
+again:
+#endif
 #if HAVE_SHAREDMEM_SUPPORT
 	current_shm_cmds = curclient->shm_cmds;
 	current_shm_cmds_size = curclient->shm_cmds_size;
@@ -2277,4 +2308,8 @@ GsHandleClient(int fd)
 	} else {
 		EPRINTF("nano-X: GsHandleClient bad function\n");
 	}
+#if ELKS
+	if (incount)
+		goto again;
+#endif
 }

@@ -3206,7 +3206,7 @@ GrPoints(GR_DRAW_ID id, GR_GC_ID gc, GR_COUNT count, GR_POINT *pointtable)
 	SERVER_UNLOCK();
 }
 
-#if MW_FEATURE_SHAPES
+#if MW_FEATURE_POLYLINE
 /*
  * Draw a polygon in the specified drawable using the specified
  * graphics context.  The polygon is only complete if the first
@@ -3259,7 +3259,9 @@ GrPoly(GR_DRAW_ID id, GR_GC_ID gc, GR_COUNT count, GR_POINT *pointtable)
 
 	SERVER_UNLOCK();
 }
+#endif /* MW_FEATURE_POLYLINE*/
 
+#if MW_FEATURE_SHAPES
 #if POLYREGIONS
 /*
  * Draw a filled polygon in the specified drawable using the specified

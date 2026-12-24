@@ -81,6 +81,9 @@
 #ifndef MW_FEATURE_SHAPES
 #define MW_FEATURE_SHAPES 1		/* =1 for arc, ellipse, polygons, tile/stipple*/
 #endif
+#ifndef MW_FEATURE_POLYLINE
+#define MW_FEATURE_POLYLINE MW_FEATURE_SHAPES	/* =1 for GrPoly, also without other shapes*/
+#endif
 #ifndef MW_FEATURE_INTL
 #define MW_FEATURE_INTL	1		/* =1 for dbcs and TEXTIP_EXTENDED font/encoding support*/
 #endif

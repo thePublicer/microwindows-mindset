@@ -3745,7 +3745,7 @@ GrPoints(GR_DRAW_ID id, GR_GC_ID gc, GR_COUNT count, GR_POINT *pointtable)
 	UNLOCK(&nxGlobalLock);
 }
 
-#if MW_FEATURE_SHAPES
+#if MW_FEATURE_POLYLINE
 /**
  * Draws an unfilled polygon on the specified drawable using the specified
  * graphics context. The polygon is specified by an array of point structures.
@@ -3773,7 +3773,9 @@ GrPoly(GR_DRAW_ID id, GR_GC_ID gc, GR_COUNT count, GR_POINT *pointtable)
 	memcpy(GetReqData(req), pointtable, size);
 	UNLOCK(&nxGlobalLock);
 }
+#endif
 
+#if MW_FEATURE_SHAPES
 /**
  * Draws a filled polygon on the specified drawable using the specified
  * graphics context. The polygon is specified by an array of point structures.
