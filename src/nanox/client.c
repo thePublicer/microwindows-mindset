@@ -87,6 +87,7 @@ static int regfdmax = -1;	/* GrRegisterInput globals*/
 static fd_set regfdset;
 
 static EVENT_LIST *	evlist;
+static int event_requested;	/* GetNextEvent sent but not yet answered*/
 
 /*
  * The following is the user defined function for handling errors.
@@ -237,6 +238,10 @@ CheckBlockType(short packettype)
 	GR_EVENT	event;
 
 	while (ReadBlock(&b,sizeof(b)) != -1) {
+#if !NX_PER_CLIENT_DATA
+		if (b == GrNumGetNextEvent)
+			event_requested = 0;
+#endif
 		if (b == packettype)
 			return b;
 
@@ -424,6 +429,9 @@ GrOpen(void)
 	/* associate the process ID with the client*/
 	req.pid = getpid();
 
+#if !NX_PER_CLIENT_DATA
+	event_requested = 0;
+#endif
 	nxWriteSocket((char *)&req,sizeof(req));
 	return nxSocket;
 }
@@ -769,7 +777,21 @@ GrPrepareSelect(int *maxfd,void *rfdset)
 	ACCESS_PER_THREAD_DATA()
 
 	LOCK(&nxGlobalLock);
+	/*
+	 * Don't ask for another event before the last one asked for has arrived.
+	 * Otherwise a client kept busy by a registered file descriptor can have
+	 * many events sent at once. When they don't fit in the socket buffer, the
+	 * server waits for the client to read them, while the client waits
+	 * for the server to read its requests.
+	 */
+#if !NX_PER_CLIENT_DATA
+	if (!event_requested) {
+		AllocReq(GetNextEvent);
+		event_requested = 1;
+	}
+#else
 	AllocReq(GetNextEvent);
+#endif
 	GrFlush();
 
 	FD_SET(nxSocket, rfds);
