@@ -390,7 +390,7 @@ DeliverUpdateMoveEventAndChildren(GR_WINDOW *wp)
 		DeliverUpdateMoveEventAndChildren(childwp);
 }
 
-#if !(SWIEROS | ELKS)
+#if SCREEN_MINDSET || !(SWIEROS | ELKS)
 static int
 IsUnobscuredBySiblings(GR_WINDOW *wp)
 {
@@ -449,7 +449,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
 	 * move algorithms not requiring unmap/map
 	 */
 
-#if 1 && !(SWIEROS | ELKS)
+#if SCREEN_MINDSET || !(SWIEROS | ELKS)
 	/* perform screen blit if topmost and mapped - no flicker!*/
 	if (wp->mapped && IsUnobscuredBySiblings(wp)
 		/* temp don't blit in portrait mode, still buggy*/
@@ -457,6 +457,9 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
 
 		/* don't blit if window has custom frame, background not right*/
 		&& !wp->clipregion
+#if !DYNAMICREGIONS
+		&& parent == rootwp	/* clipped to the screen only, see below*/
+#endif
 	   ) {
 		int 		oldx = wp->x;
 		int 		oldy = wp->y;
@@ -477,9 +480,21 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
 		clipwp = NULL;
 
 		/* copy window bits to new location*/
+#if !DYNAMICREGIONS
+		/* srvclip1.c always excludes the root's children, so set the clipping here*/
+		MWCLIPRECT cliprect;
+		cliprect.x = 0;
+		cliprect.y = 0;
+		cliprect.width = rootwp->width;
+		cliprect.height = rootwp->height;
+		GdSetClipRects(wp->psd, 1, &cliprect);
+		GdBlit(wp->psd, wp->x, wp->y, wp->width, wp->height, wp->psd,
+			oldx, oldy, MWROP_COPY);
+#else
 		GrCopyArea(parent->id, gc, wp->x - parent->x, wp->y - parent->y,
 			wp->width, wp->height, parent->id,
 			oldx - parent->x, oldy - parent->y, MWROP_COPY);
+#endif
 
 		/*
 		 * If any portion of the window was offscreen

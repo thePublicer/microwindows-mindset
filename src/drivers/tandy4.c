@@ -4,7 +4,8 @@
  * (9800h on original Tandy, 1800h on expanded PCjr).
  * Deliberately does not program page registers or claim conventional RAM.
  * Also used for the Mindset's 320x200x16 mode, which has the same pixels
- * without the banks, at B800h (SCREEN_MINDSET).
+ * without the banks, at B800h (SCREEN_MINDSET). There the graphics coprocessor
+ * (GCP) fills and copies rectangles, using the graphics BIOS.
  */
 #include "device.h"
 #include "vgaplan4.h"
@@ -56,6 +57,81 @@ static void drawpixel(PSD p, MWCOORD x, MWCOORD y, MWPIXELVAL c)
 {
     putpixel(p,x,y,c,gr_mode);
 }
+#if SCREEN_MINDSET
+/* start a graphics BIOS block transfer with one parameter group and wait for its end,
+ * as the GCP runs beside the CPU, which may use the same pixels next. This asks for the
+ * status instead of using GCP WAIT, to take interrupts meanwhile: a late one can lose a
+ * byte of a mouse report, which the BIOS then reads as a jump or a key. */
+static void gcp_blt(unsigned ax, unsigned *params, unsigned flags)
+{
+    unsigned bx = (unsigned)params, cx = 1, dx = flags, si = 0, di = 0;
+
+    __asm__ volatile (
+        "push %%ds\n\t"
+        "push %%es\n\t"
+        "push %%bp\n\t"
+        "push %%ds\n\t"
+        "pop %%es\n\t"
+        "int $0xEF\n\t"
+        "1:\n\t"
+        "mov $0x2400, %%ax\n\t"       /* GET GCP STATUS in BX, bit 0 is idle */
+        "int $0xEF\n\t"
+        "test $1, %%bl\n\t"
+        "jz 1b\n\t"
+        "pop %%bp\n\t"
+        "pop %%es\n\t"
+        "pop %%ds"
+        : "+a"(ax), "+b"(bx), "+c"(cx), "+d"(dx), "+S"(si), "+D"(di)
+        : : "cc", "memory");
+}
+static void gcp_fill(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h, MWPIXELVAL c)
+{
+    static unsigned params[5];
+
+    params[0] = (unsigned)(c & 15) * 0x1111;
+    params[1] = x;
+    params[2] = y;
+    params[3] = w;
+    params[4] = h;
+    gcp_blt(0x0900, params, 0);         /* BLT COPY WORD */
+}
+/* copy from the screen or a memory surface to the screen */
+static void gcp_copy(MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
+                     PSD s, MWCOORD sx, MWCOORD sy)
+{
+    static unsigned params[10];
+    unsigned ds;
+
+    __asm__ ("mov %%ds, %0" : "=r"(ds));
+    params[0] = (s->flags & PSF_SCREEN) ? 0 : (unsigned)s->addr;
+    params[1] = (s->flags & PSF_SCREEN) ? tandy_screen_segment : ds;
+    params[2] = s->pitch;
+    params[3] = sx;
+    params[4] = sy;
+    params[5] = dx;
+    params[6] = dy;
+    params[7] = w;
+    params[8] = h;
+    params[9] = 0xFFFF;
+    gcp_blt(0x0800, params,             /* BLT COPY, bottom to top when moving down */
+        ((s->flags & PSF_SCREEN) && dy > sy) ? 3 : 0);
+}
+static void fill_screen_row(unsigned dst, unsigned bytes, unsigned value)
+{
+    __asm__ volatile (
+        "push %%es\n\t"
+        "mov %%dx, %%es\n\t"
+        "cld\n\t"
+        "shr $1, %%cx\n\t"
+        "rep stosw\n\t"
+        "jnc 1f\n\t"
+        "stosb\n\t"
+        "1:\n\t"
+        "pop %%es"
+        : "+D"(dst), "+c"(bytes)
+        : "a"(value), "d"(tandy_screen_segment) : "cc", "memory");
+}
+#endif
 /* a horizontal line: odd ends pixel by pixel, the middle byte by byte in every raster mode */
 static void hline(PSD p, MWCOORD x, MWCOORD end, MWCOORD y, MWPIXELVAL c)
 {
@@ -68,6 +144,13 @@ static void hline(PSD p, MWCOORD x, MWCOORD end, MWCOORD y, MWPIXELVAL c)
     }
     a = pixeladdr(p,x,y);
     if (gr_mode == MWROP_COPY) {
+#if SCREEN_MINDSET
+        if (p->flags & PSF_SCREEN) {
+            unsigned bytes = (unsigned)(end - x + 1) >> 1;
+            fill_screen_row(rowoff[y] + (x >> 1), bytes, cc * 0x101u);
+            x += bytes << 1;
+        } else
+#endif
         while (x<end) { *a++ = cc; x+=2; }
     } else {
         while (x<end) {
@@ -94,6 +177,17 @@ static void vline(PSD p, MWCOORD x, MWCOORD y, MWCOORD end, MWPIXELVAL c)
     } else
         while (y<=end) putpixel(p,x,y++,c,gr_mode);
 }
+#if SCREEN_MINDSET
+static void fillrect(PSD p, MWCOORD x1, MWCOORD y1, MWCOORD x2, MWCOORD y2, MWPIXELVAL c)
+{
+    if ((p->flags & PSF_SCREEN) && gr_mode == MWROP_COPY && y2 > y1 && x2 >= x1)
+        gcp_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, c);
+    else
+        gen_fillrect(p, x1, y1, x2, y2, c);
+}
+#else
+#define fillrect    gen_fillrect
+#endif
 /* Both endpoints are in the same physical video segment. A complete
  * scanline never overlaps another, even across the four banks. */
 static void copy_screen_row(unsigned dst, unsigned src, unsigned bytes)
@@ -128,6 +222,21 @@ static void blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
     int transparent = op == MWROP_SRCTRANSCOPY;
     int backward = d==s && (dy>sy || (dy==sy && dx>sx));
     if (op>MWROP_SIMPLE_MAX) op=MWROP_COPY;
+#if SCREEN_MINDSET
+    if (op == MWROP_COPY && !transparent && (d->flags & PSF_SCREEN) && w > 0 && h > 0 &&
+        ((s->flags & PSF_SCREEN) || !(((unsigned)s->addr | s->pitch) & 1))) {
+        if ((s->flags & PSF_SCREEN) && dy == sy && dx > sx) {
+            /* to the right in the same rows: in strips that don't overlap, from the right */
+            MWCOORD step = dx - sx;
+            for (x = w; x > 0; x -= i) {
+                i = x < step ? x : step;
+                gcp_copy(dx+x-i, dy, i, h, s, sx+x-i, sy);
+            }
+        } else if (dx != sx || dy != sy || d != s)
+            gcp_copy(dx, dy, w, h, s, sx, sy);
+        return;
+    }
+#endif
     if (op == MWROP_COPY && d == s && (d->flags & PSF_SCREEN) &&
         dx == sx) {
         MWCOORD first = (dx + 1) >> 1;          /* whole bytes in the row */
@@ -204,7 +313,7 @@ static void maskblit(PSD p, PMWBLITPARMS gc)
     }
 }
 static SUBDRIVER packed4 = {
-    drawpixel, readpixel, hline, vline, gen_fillrect, blit,
+    drawpixel, readpixel, hline, vline, fillrect, blit,
     0, 0, 0, 0, maskblit               /* BlitCopyMaskMonoWordMSB: core font glyphs */
 };
 PSUBDRIVER tandyplan4[4] = { &packed4 };
