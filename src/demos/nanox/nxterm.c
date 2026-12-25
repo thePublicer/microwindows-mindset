@@ -136,7 +136,6 @@ char   *sbuf = lineBuffer;
 
 int     term_init(void);
 void    sflush(void);
-void    lineRedraw(void);
 void    sadd(char c);
 void    show_cursor(void);
 void    draw_cursor(void);
@@ -178,6 +177,24 @@ static int      ncolors;
 static int      fgnum, bgnum;                   /* current colors */
 static int      gcfg = -1, gcbg = -1;           /* colors in gc1, -1 if others */
 static int      offbottom;                      /* window extends below the screen */
+static char     wrapped[stdrow];                /* text goes on in the next row */
+
+/*
+ * The left button selects text and copies it when released, the right button pastes.
+ * The text is in a file, for all windows, and here in case the disk is full. Positions
+ * are between characters, counted from the top left, col to a row.
+ */
+#define CLIPFILE    "/tmp/clipboard"
+#define EVENTS      (GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP | \
+                    GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_KEY_DOWN | \
+                    GR_EVENT_MASK_FOCUS_IN | GR_EVENT_MASK_FOCUS_OUT | \
+                    GR_EVENT_MASK_UPDATE | GR_EVENT_MASK_CLOSE_REQ)
+
+static char     clip[stdrow * (stdcol + 1)];
+static int      cliplen, pastepos;              /* pasting if pastepos < cliplen */
+static int      selecting;                      /* left button is down */
+static int      selected;                       /* selection is shown */
+static int      selstart, selend;
 
 static int
 color_number(GR_COLOR c)
@@ -253,6 +270,8 @@ fill_cells(int x, int y, int w, int h)
         memset(&cells[cy][cx], ' ', cw);
         memset(&attrs[cy][cx], (fgnum << 4) | fgnum, cw);
         mark(cy, cx, cx + cw);
+        if (cx + cw == col)
+            wrapped[cy] = 0;
     }
 }
 
@@ -261,6 +280,7 @@ init_cells(void)
 {
     memset(cells, ' ', sizeof(cells));
     memset(attrs, color_number(stdbackground) * 0x11, sizeof(attrs));
+    memset(wrapped, 0, sizeof(wrapped));
 }
 
 static void
@@ -285,6 +305,8 @@ draw_text(int x, int y, char *str, int n)
     memcpy(&cells[cy][cx], str, n);
     memset(&attrs[cy][cx], (fgnum << 4) | bgnum, n);
     mark(cy, cx, cx + n);
+    if (cx + n == col)
+        wrapped[cy] = 0;
 }
 
 static void
@@ -296,11 +318,55 @@ set_colors(int fg, int bg)
         GrSetGCBackground(gc1, colors[gcbg = bg]);
 }
 
+static void
+invert_rect(int x, int y, int w, int h)
+{
+    GrSetGCMode(gc1, GR_MODE_XOR);
+    GrSetGCForeground(gc1, WHITE);
+    GrFillRect(w1, gc1, x, y, w, h);
+    GrSetGCMode(gc1, GR_MODE_COPY);
+    gcfg = -1;
+}
+
+/* show or hide a part of the selection, in either order */
+static void
+invert(int from, int to)
+{
+    int     x, n;
+
+    if (from > to) {
+        n = from;
+        from = to;
+        to = n;
+    }
+    for (; from < to; from += n) {
+        x = from % col;
+        n = to - from;
+        if (x == 0 && n >= col) {               /* all full rows at once */
+            n -= n % col;
+            invert_rect(0, from / col * fonh, winw, n / col * fonh);
+        } else {
+            if (n > col - x)
+                n = col - x;
+            invert_rect(x * fonw, from / col * fonh, n * fonw, fonh);
+        }
+    }
+}
+
+static void
+hide_selection(void)
+{
+    if (selected)
+        invert(selstart, selend);
+    selected = 0;
+}
+
 /* draw columns x to end of a row from the buffer, without cursor */
 static void
 draw_row(int y, int x, int end)
 {
     int     n, len, fg, bg;
+    int     from = y * col + x, to = y * col + end;
 
     if (y == cury && curx >= x && curx < end)
         curvis = 0;
@@ -324,6 +390,16 @@ draw_row(int y, int x, int end)
             set_colors(bg, bg);
             GrFillRect(w1, gc1, (x + len) * fonw, y * fonh, (n - len) * fonw, fonh);
         }
+    }
+    if (selected) {
+        n = selstart < selend ? selstart : selend;
+        if (from < n)
+            from = n;
+        n = selstart + selend - n;
+        if (to > n)
+            to = n;
+        if (from < to)
+            invert(from, to);
     }
 }
 
@@ -383,6 +459,7 @@ move_rows(int top, int bottom, int n)
     memmove(cells[to], cells[from], h * stdcol);
     memmove(attrs[to], attrs[from], h * stdcol);
     memmove(changed[to], changed[from], h * sizeof(changed[0]));
+    memmove(&wrapped[to], &wrapped[from], h);
 }
 
 /* draw again what an exposure event asks for */
@@ -423,19 +500,6 @@ sflush(void)
 }
 
 void
-lineRedraw(void)
-{
-    set_foreground(gi.background);
-    fill_cells(curx * fonw, cury * fonh, (col - curx) * fonw, fonh);
-    set_foreground(gi.foreground);
-
-    if (sbufcnt) {
-        sbuf[sbufcnt] = 0;
-        draw_text(sbufx * fonw, sbufy * fonh, sbuf, sbufcnt);
-    }
-}
-
-void
 sadd(char c)
 {
     if (sbufcnt == LINEBUF)
@@ -451,11 +515,7 @@ sadd(char c)
 void
 show_cursor(void)
 {
-    GrSetGCMode(gc1, GR_MODE_XOR);
-    GrSetGCForeground(gc1, WHITE);
-    GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
-    GrSetGCMode(gc1, GR_MODE_COPY);
-    gcfg = -1;
+    invert_rect(curx * fonw, cury * fonh + 1, fonw, fonh - 1);
 }
 
 void
@@ -1328,6 +1388,7 @@ esc0(unsigned char c)
         /* wrap only now, as the console does, a full line may be followed by CR LF */
         if (wrapnext) {
             wrapnext = 0;
+            wrapped[cury] = 1;
             curx = 0;
             if (++cury >= scrollbottom) {
                 vscrollup(1);
@@ -1400,6 +1461,113 @@ init(void)
     escstate = 0;
 }
 
+/* position in the text next to a point, which may be outside the window */
+static int
+position(int x, int y)
+{
+    if (y < 0)
+        return 0;
+    if (y >= winh)
+        return row * col;
+    x = x < 0 ? 0 : (x + fonw / 2) / fonw;
+    return y / fonh * col + (x > col ? col : x);
+}
+
+/* copy the selected text */
+static void
+copy(void)
+{
+    int     from = selstart, to = selend;
+    int     y, x, end, last, fd, n;
+
+    if (from > to) {
+        from = selend;
+        to = selstart;
+    }
+    n = 0;
+    while (from < to) {
+        y = from / col;
+        x = from % col;
+        end = to - y * col;
+        if (end > col)
+            end = col;
+        from = y * col + end;
+        if (!wrapped[y]) {                      /* without the empty end of the row */
+            for (last = col; last > x && cells[y][last - 1] == ' '; last--)
+                continue;
+            if (end > last)
+                end = last;
+        }
+        for (; x < end; x++)
+            clip[n++] = (unsigned char)cells[y][x] < ' ' ? ' ' : cells[y][x];
+        if (from < to && !wrapped[y])
+            clip[n++] = '\n';
+    }
+    cliplen = pastepos = n;
+
+    /* no file is better than an old one or a part, if it can't be written */
+    unlink(CLIPFILE);
+    fd = open(CLIPFILE, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0) {
+        n = write(fd, clip, cliplen);
+        if (close(fd) < 0 || n != cliplen)
+            unlink(CLIPFILE);
+    }
+}
+
+/* start to paste, without control characters except for Return and Tab */
+static void
+paste(void)
+{
+    int     fd, i, n;
+
+    fd = open(CLIPFILE, O_RDONLY);
+    if (fd >= 0) {
+        cliplen = read(fd, clip, sizeof(clip));
+        if (cliplen < 0)
+            cliplen = 0;
+        close(fd);
+    }
+    for (i = n = 0; i < cliplen; i++) {
+        if (clip[i] == '\n')
+            clip[i] = '\r';
+        if ((unsigned char)clip[i] >= ' ' || clip[i] == '\r' || clip[i] == '\t')
+            clip[n++] = clip[i];
+    }
+    cliplen = n;
+    pastepos = 0;
+}
+
+/* as much as the program takes for now, it may wait for its output to be read first */
+static void
+send_paste(void)
+{
+    int     n = write(termfd, clip + pastepos, cliplen - pastepos);
+
+    if (n > 0)
+        pastepos += n;
+}
+
+static void
+button(GR_EVENT_BUTTON *ev, int down)
+{
+    if (ev->changebuttons & GR_BUTTON_L) {
+        if (down) {
+            hide_selection();
+            selstart = selend = position(ev->x, ev->y);
+            selecting = selected = 1;
+        } else if (selecting) {
+            selecting = 0;
+            if (selstart != selend)
+                copy();
+        }
+        /* movement is only sent while it is needed */
+        GrSelectEvents(w1, down ? EVENTS | GR_EVENT_MASK_MOUSE_POSITION : EVENTS);
+    }
+    if (down && (ev->changebuttons & GR_BUTTON_R) && !selecting)
+        paste();
+}
+
 /*
  * general code...
  */
@@ -1422,7 +1590,12 @@ term(void)
         if (havefocus)
             draw_cursor();
 
-        GrGetNextEvent(&wevent);
+        if (pastepos < cliplen)
+            send_paste();
+        if (pastepos < cliplen)
+            GrGetNextEventTimeout(&wevent, 50L);
+        else
+            GrGetNextEvent(&wevent);
 
         switch (wevent.type) {
         case GR_EVENT_TYPE_CLOSE_REQ:
@@ -1443,8 +1616,22 @@ term(void)
                 *buf = kp->ch & 0xff;
                 bufflen = 1;
             }
+            pastepos = cliplen;     /* a key stops pasting */
             if (bufflen > 0)
                 write(termfd, buf, bufflen);
+            break;
+
+        case GR_EVENT_TYPE_BUTTON_DOWN:
+        case GR_EVENT_TYPE_BUTTON_UP:
+            button(&wevent.button, wevent.type == GR_EVENT_TYPE_BUTTON_DOWN);
+            break;
+
+        case GR_EVENT_TYPE_MOUSE_POSITION:
+            if (selecting) {
+                l = position(wevent.mouse.x, wevent.mouse.y);
+                invert(selend, (int)l);
+                selend = l;
+            }
             break;
 
         case GR_EVENT_TYPE_FOCUS_IN:
@@ -1479,12 +1666,17 @@ term(void)
             if (!gotexpose)
                 break;          /* wait until mapped before reading */
             hide_cursor();
+            hide_selection();
             if ((in = read(termfd, buf, sizeof(buf))) > 0) {
                 for (l = 0; l < in; l++) {
                     printc(buf[l]);
                 }
                 sflush();
                 update();
+            }
+            if (selecting) {
+                selected = 1;
+                invert(selstart, selend);
             }
             break;
         case GR_EVENT_TYPE_NONE:
@@ -1986,10 +2178,7 @@ main(int argc, char **argv)
     w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
                        winw, winh, stdbackground);
 
-    GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
-                   GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN |
-                   GR_EVENT_MASK_FOCUS_OUT | GR_EVENT_MASK_UPDATE |
-                   GR_EVENT_MASK_CLOSE_REQ);
+    GrSelectEvents(w1, EVENTS);
     GrMapWindow(w1);
 
     gc1 = GrNewGC();
