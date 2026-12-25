@@ -21,16 +21,24 @@
 #define MAPH    240
 #endif
 #if ELKS
-#define	MAPFILE	"/lib/nxworld.map"
+#define	MAPFILE	find("/usr/lib/nxworld.map")	/* or in /lib*/
 #else
 #define	MAPFILE	"images/demos/nanox/nxworld.map"
 #endif
 #ifndef IDXFILE			/* made from the map file by mkworld.c, not required */
 #if ELKS
-#define	IDXFILE	"/lib/nxworld.idx"
+#define	IDXFILE	find("/usr/lib/nxworld.idx")
 #else
 #define	IDXFILE	"images/demos/nanox/nxworld.idx"
 #endif
+#endif
+
+#if ELKS
+/* a file in /lib, or on a second disk in /usr/lib*/
+static char *find(char *path)
+{
+	return access(path + 4, F_OK) < 0? path: path + 4;
+}
 #endif
 
 #define	SELECTBUTTON	GR_BUTTON_L

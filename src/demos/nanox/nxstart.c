@@ -74,6 +74,7 @@ struct app_info {
 	{"landmine",PATH "nxmine"},
 #if ELKS
 	{"calculator",PATH "nxcalc"},
+	{"editor",    PATH "nxedit"},
 	{"browser",   PATH "webnx"},
 #else
 	{"aafont",    PATH "demo-aafont"},
@@ -166,8 +167,14 @@ main(int argc,char **argv)
 	/* list only installed programs*/
 	struct app_info *dst = Apps;
 	for(act = Apps; act->app_id[0] != '\0'; act++) {
-		if (act->app_path[0] == '/' && access(act->app_path, X_OK) < 0)
-			continue;
+		if (act->app_path[0] == '/' && access(act->app_path, X_OK) < 0) {
+			char path[32] = "/usr";		/* on a second disk*/
+
+			strcat(path, act->app_path);
+			if (access(path, X_OK) < 0)
+				continue;
+			strcpy(act->app_path, path);
+		}
 		if (dst != act)
 			*dst = *act;
 		dst++;
