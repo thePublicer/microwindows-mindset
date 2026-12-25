@@ -361,6 +361,8 @@ GsPumpEvents(void)
 }
 #endif
 
+#define MOUSE_IDLE	100		/* timeouts until the mouse is polled less often*/
+
 void
 GsSelect(GR_TIMEOUT timeout)
 {
@@ -372,13 +374,21 @@ GsSelect(GR_TIMEOUT timeout)
 	static int updatecount;
 
 #if CONFIG_ARCH_PC98 || SCREEN_MINDSET		/* mouse must be polled*/
+	static int mouseidle;		/* timeouts since the mouse was used*/
+
 	if (GsCheckMouseEvent())
+	{
+		mouseidle = 0;
 		return;
+	}
+#if CONFIG_ARCH_PC98
 	if (mousedev.Poll())
 	{
+		mouseidle = 0;
 		GsCheckMouseEvent();
 		return;
 	}
+#endif
 #endif
 	/* X11/SDL perform single update of aggregate screen update region*/
 	if (scrdev.PreSelect)
@@ -455,7 +465,17 @@ GsSelect(GR_TIMEOUT timeout)
 
 #if CONFIG_ARCH_PC98 || SCREEN_MINDSET		/* mouse must be polled*/
 	if (timeout == GR_TIMEOUT_BLOCK)
+	{
 		timeout = 10;
+#if SCREEN_MINDSET
+		/*
+		 * Less often when not used for 3 seconds, as a check takes 5 ms of CPU.
+		 * The BIOS adds up movement, but clicks shorter than this can be lost.
+		 */
+		if (mouseidle >= MOUSE_IDLE)
+			timeout = 30;
+#endif
+	}
 #endif
 	/* setup timeval struct for block or poll in select()*/
 	tout.tv_sec = tout.tv_usec = 0;			/* setup for assumed poll*/
@@ -554,6 +574,10 @@ again:
 	else if (e == 0)		/* timeout*/
 	{
 		updatecount = 0;
+#if CONFIG_ARCH_PC98 || SCREEN_MINDSET
+		if (mouseidle < MOUSE_IDLE)
+			mouseidle++;
+#endif
 #if NONETWORK
 		/* 
 		 * Timeout has occured. Currently return a timeout event
