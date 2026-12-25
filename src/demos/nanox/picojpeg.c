@@ -3,7 +3,10 @@
 // Nov. 27, 2010 - Initial release
 // Feb. 9, 2013 - Added H1V2/H2V1 support, cleaned up macros, signed shift fixes 
 // Also integrated and tested changes from Chris Phoenix <cphoenix@gmail.com>.
+// Changed for speed on 16-bit machines: decodes up to 8 bits of a Huffman code with a table,
+// leaves out what is zero, and returns Y, Cb and Cr instead of RGB, see picojpeg.h.
 //------------------------------------------------------------------------------
+#include <string.h>
 #include "picojpeg.h"
 //------------------------------------------------------------------------------
 // Set to 1 if right shifts on signed ints are always unsigned (logical) shifts
@@ -13,6 +16,9 @@
 
 // Define PJPG_INLINE to "inline" if your C compiler supports explicit inlining
 #define PJPG_INLINE
+
+// For short functions that take most of the time, also with -fno-inline
+#define INLINE inline __attribute__((always_inline))
 //------------------------------------------------------------------------------
 typedef unsigned char   uint8;
 typedef unsigned short  uint16;
@@ -141,10 +147,11 @@ static const int8 ZAG[] =
 // 128 bytes
 static int16 gCoeffBuf[8*8];
 
-// 8*8*4 bytes * 3 = 768
-uint8 gMCUBufR[256];
-uint8 gMCUBufG[256];
-uint8 gMCUBufB[256];
+// 8*8*4 + 8*8 + 8*8 = 384
+uint8 gMCUBufY[256];
+uint8 gMCUBufCb[64];
+uint8 gMCUBufCr[64];
+uint8 gMCUFlat;
 
 // 256 bytes
 static int16 gQuant0[8*8];
@@ -186,6 +193,14 @@ static uint8 gInBufLeft;
 
 static uint16 gBitBuf;
 static uint8 gBitsLeft;
+
+// In a scan: the next bits, from the highest bit on, and how many there are
+static uint16 gScanBits;
+static uint8 gScanLeft;
+
+// Length and value of the code that starts with these 8 bits, length 0 if it is longer
+static uint8 gLookLen[4][256];
+static uint8 gLookVal[4][256];
 //------------------------------------------------------------------------------
 static uint16 gImageXSize;
 static uint16 gImageYSize;
@@ -219,7 +234,7 @@ static uint8 gMCUOrg[6];
 static pjpeg_need_bytes_callback_t g_pNeedBytesCallback;
 static void *g_pCallback_data;
 static uint8 gCallbackStatus;
-static uint8 gReduce;
+static uint8 gPlanes;
 //------------------------------------------------------------------------------
 static void fillInBuf(void)
 {
@@ -321,112 +336,119 @@ static PJPG_INLINE uint16 getBits1(uint8 numBits)
    return getBits(numBits, 0);
 }
 //------------------------------------------------------------------------------
-static PJPG_INLINE uint16 getBits2(uint8 numBits)
+//------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
+// Get at least 9 bits
+static void fillBits(void)
 {
-   return getBits(numBits, 1);
+   while (gScanLeft <= 8)
+   {
+      uint8 c;
+
+      if (gInBufLeft && (c = gInBuf[gInBufOfs]) != 0xFF)
+      {
+         gInBufLeft--;
+         gInBufOfs++;
+      }
+      else
+         c = getOctet(1);      // leaves markers in the buffer
+
+      gScanBits |= (uint16)c << (8 - gScanLeft);
+      gScanLeft += 8;
+   }
 }
 //------------------------------------------------------------------------------
-static PJPG_INLINE uint8 getBit(void)
+// numBits is 1 to 8
+static INLINE uint16 scanBits(uint8 numBits)
 {
-   uint8 ret = 0;
-   if (gBitBuf & 0x8000) 
-      ret = 1;
-   
-   if (!gBitsLeft)
-   {
-      gBitBuf |= getOctet(1);
+   uint16 ret;
 
-      gBitsLeft += 8;
-   }
-   
-   gBitsLeft--;
-   gBitBuf <<= 1;
-   
+   if (gScanLeft < numBits)
+      fillBits();
+   ret = gScanBits >> (16 - numBits);
+   gScanBits <<= numBits;
+   gScanLeft -= numBits;
    return ret;
 }
 //------------------------------------------------------------------------------
-static uint16 getExtendTest(uint8 i)
+// A signed value of s bits, 1 to 15
+static int16 scanValue(uint8 s)
 {
-   switch (i)
-   {
-      case 0: return 0;
-      case 1: return 0x0001;
-      case 2: return 0x0002;
-      case 3: return 0x0004;
-      case 4: return 0x0008;
-      case 5: return 0x0010; 
-      case 6: return 0x0020;
-      case 7: return 0x0040;
-      case 8:  return 0x0080;
-      case 9:  return 0x0100;
-      case 10: return 0x0200;
-      case 11: return 0x0400;
-      case 12: return 0x0800;
-      case 13: return 0x1000;
-      case 14: return 0x2000; 
-      case 15: return 0x4000;
-      default: return 0;
-   }      
-}
-//------------------------------------------------------------------------------
-static int16 getExtendOffset(uint8 i)
-{ 
-   switch (i)
-   {
-      case 0: return 0;
-      case 1: return ((-1U)<<1) + 1;
-      case 2: return ((-1U)<<2) + 1;
-      case 3: return ((-1U)<<3) + 1;
-      case 4: return ((-1U)<<4) + 1;
-      case 5: return ((-1U)<<5) + 1;
-      case 6: return ((-1U)<<6) + 1;
-      case 7: return ((-1U)<<7) + 1;
-      case 8: return ((-1U)<<8) + 1;
-      case 9: return ((-1U)<<9) + 1;
-      case 10: return ((-1U)<<10) + 1;
-      case 11: return ((-1U)<<11) + 1;
-      case 12: return ((-1U)<<12) + 1;
-      case 13: return ((-1U)<<13) + 1;
-      case 14: return ((-1U)<<14) + 1;
-      case 15: return ((-1U)<<15) + 1;
-      default: return 0;
+   static const uint16 half[16] = {
+      0, 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040,
+      0x0080, 0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000, 0x4000
    };
-}
-//------------------------------------------------------------------------------
-static PJPG_INLINE int16 huffExtend(uint16 x, uint8 s)
-{
-   return ((x < getExtendTest(s)) ? ((int16)x + getExtendOffset(s)) : (int16)x);
-}
-//------------------------------------------------------------------------------
-static PJPG_INLINE uint8 huffDecode(const HuffTable* pHuffTable, const uint8* pHuffVal)
-{
-   uint8 i = 0;
-   uint8 j;
-   uint16 code = getBit();
+   uint16 x, h = half[s];
 
-   // This func only reads a bit at a time, which on modern CPU's is not terribly efficient.
-   // But on microcontrollers without strong integer shifting support this seems like a 
-   // more reasonable approach.
-   for ( ; ; )
+   if (s > 8)
    {
-      uint16 maxCode;
-
-      if (i == 16)
-         return 0;
-
-      maxCode = pHuffTable->mMaxCode[i];
-      if ((code <= maxCode) && (maxCode != 0xFFFF))
-         break;
-
-      i++;
-      code <<= 1;
-      code |= getBit();
+      x = scanBits(8) << (s - 8);
+      x |= scanBits(s - 8);
    }
+   else
+      x = scanBits(s);
 
-   j = pHuffTable->mValPtr[i];
-   j = (uint8)(j + (code - pHuffTable->mMinCode[i]));
+   return (x < h) ? (int16)(x - h - h + 1) : (int16)x;
+}
+//------------------------------------------------------------------------------
+static HuffTable* getHuffTable(uint8 index);
+static uint8* getHuffVal(uint8 index);
 
-   return pHuffVal[j];
+// A code of more than 8 bits
+static uint8 huffDecodeLong(uint8 index)
+{
+   const HuffTable* pHuffTable = getHuffTable(index);
+   uint16 code = scanBits(8);
+   uint8 i;
+
+   for (i = 8; i < 16; i++)
+   {
+      uint16 maxCode = pHuffTable->mMaxCode[i];
+
+      code = (code << 1) | scanBits(1);
+      if ((code <= maxCode) && (maxCode != 0xFFFF))
+         return getHuffVal(index)[(uint8)(pHuffTable->mValPtr[i] + (code - pHuffTable->mMinCode[i]))];
+   }
+   return 0;
+}
+//------------------------------------------------------------------------------
+static INLINE uint8 huffDecode(uint8 index)
+{
+   uint8 i, len;
+
+   if (gScanLeft < 8)
+      fillBits();
+   i = gScanBits >> 8;
+   len = gLookLen[index][i];
+   if (!len)
+      return huffDecodeLong(index);
+   gScanBits <<= len;
+   gScanLeft -= len;
+   return gLookVal[index][i];
+}
+//------------------------------------------------------------------------------
+static void huffLook(uint8 index)
+{
+   const HuffTable* pHuffTable = getHuffTable(index);
+   const uint8* pHuffVal = getHuffVal(index);
+   uint8 i;
+
+   memset(gLookLen[index], 0, 256);
+   for (i = 0; i < 8; i++)
+   {
+      uint16 code = pHuffTable->mMinCode[i];
+      uint16 maxCode = pHuffTable->mMaxCode[i];
+      uint8 j = pHuffTable->mValPtr[i];
+      uint8 n = 1 << (7 - i);        // so many bytes start with the code
+
+      if (maxCode == 0xFFFF)
+         continue;
+      for ( ; code <= maxCode && code < (2U << i); code++, j++)
+      {
+         memset(gLookLen[index] + (code << (7 - i)), i + 1, n);
+         memset(gLookVal[index] + (code << (7 - i)), pHuffVal[j], n);
+      }
+   }
 }
 //------------------------------------------------------------------------------
 static void huffCreate(const uint8* pBits, HuffTable* pHuffTable)
@@ -684,7 +706,6 @@ static uint8 readSOSMarker(void)
 {
    uint8 i;
    uint16 left = getBits1(16);
-   //uint8 spectral_start, spectral_end, successive_high, successive_low;
 
    gCompsInScan = (uint8)getBits1(8);
 
@@ -713,13 +734,7 @@ static uint8 readSOSMarker(void)
       gCompACTab[ci] = (c & 15);
    }
 
-   //spectral_start  = (uint8)getBits1(8);
-   //spectral_end    = (uint8)getBits1(8);
-   //successive_high = (uint8)getBits1(4);
-   //successive_low  = (uint8)getBits1(4);
-
-   left -= 3;
-
+   // the spectral selection and successive approximation, which baseline JPEGs do not use
    while (left)                  
    {
       getBits1(8);
@@ -976,9 +991,8 @@ static void fixInBuffer(void)
    
    stuffChar((uint8)(gBitBuf >> 8));
    
-   gBitsLeft = 8;
-   getBits2(8);
-   getBits2(8);
+   gScanBits = 0;
+   gScanLeft = 0;
 }
 //------------------------------------------------------------------------------
 // Restart interval processing.
@@ -1018,9 +1032,8 @@ static uint8 processRestart(void)
 
    // Get the bit buffer going again
 
-   gBitsLeft = 8;
-   getBits2(8);
-   getBits2(8);
+   gScanBits = 0;
+   gScanLeft = 0;
    
    return 0;
 }
@@ -1087,7 +1100,7 @@ static uint8 checkQuantTables(void)
 //------------------------------------------------------------------------------
 static uint8 initScan(void)
 {
-   uint8 foundEOI;
+   uint8 foundEOI, i;
    uint8 status = locateSOSMarker(&foundEOI);
    if (status)
       return status;
@@ -1113,6 +1126,10 @@ static uint8 initScan(void)
    }
 
    fixInBuffer();
+
+   for (i = 0; i < 4; i++)
+      if (gValidHuffTables & (1 << i))
+         huffLook(i);
 
    return 0;
 }
@@ -1245,66 +1262,48 @@ static void createWinogradQuant(int16* pQuant)
    }
 }
 
-// These multiply helper functions are the 4 types of signed multiplies needed by the Winograd IDCT.
-// A smart C compiler will optimize them to use 16x8 = 24 bit muls, if not you may need to tweak
-// these functions or drop to CPU specific inline assembly.
-
-// 1/cos(4*pi/16)
-// 362, 256+106
-static PJPG_INLINE int16 imul_b1_b3(int16 w)
+// Multiply by one of the 4 factors of the Winograd IDCT, they have 8 bits after the point.
+#ifdef __ia16__
+static INLINE int16 imul(int16 w, int16 f)
 {
-   long x = (w * 362L);
-   x += 128L;
-   return (int16)(PJPG_ARITH_SHIFT_RIGHT_8_L(x));
+   __asm__ (
+      "imul %w2\n\t"
+      "add $128, %%ax\n\t"
+      "adc $0, %%dx\n\t"
+      "mov %%ah, %%al\n\t"
+      "mov %%dl, %%ah"
+      : "=a"(w) : "0"(w), "r"(f) : "dx", "cc");
+   return w;
 }
-
-// 1/cos(6*pi/16)
-// 669, 256+256+157
-static PJPG_INLINE int16 imul_b2(int16 w)
+#else
+static INLINE int16 imul(int16 w, int16 f)
 {
-   long x = (w * 669L);
-   x += 128L;
-   return (int16)(PJPG_ARITH_SHIFT_RIGHT_8_L(x));
+   return (int16)(PJPG_ARITH_SHIFT_RIGHT_8_L((long)w * f + 128L));
 }
+#endif
+#define imul_b1_b3(w) imul(w, 362)     // 1/cos(4*pi/16)
+#define imul_b2(w)    imul(w, 669)     // 1/cos(6*pi/16)
+#define imul_b4(w)    imul(w, 277)     // 1/cos(2*pi/16)
+#define imul_b5(w)    imul(w, 196)     // 1/(cos(2*pi/16) + cos(6*pi/16))
 
-// 1/cos(2*pi/16)
-// 277, 256+21
-static PJPG_INLINE int16 imul_b4(int16 w)
+static INLINE uint8 clamp(int16 s)
 {
-   long x = (w * 277L);
-   x += 128L;
-   return (int16)(PJPG_ARITH_SHIFT_RIGHT_8_L(x));
-}
-
-// 1/(cos(2*pi/16) + cos(6*pi/16))
-// 196, 196
-static PJPG_INLINE int16 imul_b5(int16 w)
-{
-   long x = (w * 196L);
-   x += 128L;
-   return (int16)(PJPG_ARITH_SHIFT_RIGHT_8_L(x));
-}
-
-static PJPG_INLINE uint8 clamp(int16 s)
-{
-   if ((uint16)s > 255U)
-   {
-      if (s < 0) 
-         return 0; 
-      else if (s > 255) 
-         return 255;
-   }
-      
+   if (s & 0xFF00)
+      return s < 0 ? 0 : 255;
    return (uint8)s;
 }
+#define PIXEL(x) clamp(PJPG_DESCALE(x) + 128)
 
-static void idctRows(void)
+// rows has a bit for each row that has more than a DC component in row 0. Others are 0.
+static void idctRows(uint8 rows)
 {
    uint8 i;
    int16* pSrc = gCoeffBuf;
             
-   for (i = 0; i < 8; i++)
+   for (i = 0; i < 8; i++, rows >>= 1, pSrc += 8)
    {
+      if (!(rows & 1) && i)
+         continue;
       if ((pSrc[1] | pSrc[2] | pSrc[3] | pSrc[4] | pSrc[5] | pSrc[6] | pSrc[7]) == 0)
       {
          // Short circuit the 1D IDCT if only the DC component is non-zero
@@ -1368,12 +1367,10 @@ static void idctRows(void)
          *(pSrc+6) = x41 - tmp2;
          *(pSrc+7) = x40 - x17;
       }
-                  
-      pSrc += 8;
    }      
 }
 
-static void idctCols(void)
+static void idctCols(uint8* pDst)
 {
    uint8 i;
       
@@ -1384,15 +1381,15 @@ static void idctCols(void)
       if ((pSrc[1*8] | pSrc[2*8] | pSrc[3*8] | pSrc[4*8] | pSrc[5*8] | pSrc[6*8] | pSrc[7*8]) == 0)
       {
          // Short circuit the 1D IDCT if only the DC component is non-zero
-         uint8 c = clamp(PJPG_DESCALE(*pSrc) + 128);
-         *(pSrc+0*8) = c;
-         *(pSrc+1*8) = c;
-         *(pSrc+2*8) = c;
-         *(pSrc+3*8) = c;
-         *(pSrc+4*8) = c;
-         *(pSrc+5*8) = c;
-         *(pSrc+6*8) = c;
-         *(pSrc+7*8) = c;
+         uint8 c = PIXEL(*pSrc);
+         pDst[0*8] = c;
+         pDst[1*8] = c;
+         pDst[2*8] = c;
+         pDst[3*8] = c;
+         pDst[4*8] = c;
+         pDst[5*8] = c;
+         pDst[6*8] = c;
+         pDst[7*8] = c;
       }
       else
       {
@@ -1436,689 +1433,46 @@ static void idctCols(void)
          int16 x42 = x31 - x32;
 
          // descale, convert to unsigned and clamp to 8-bit
-         *(pSrc+0*8) = clamp(PJPG_DESCALE(x40 + x17)  + 128);
-         *(pSrc+1*8) = clamp(PJPG_DESCALE(x41 + tmp2) + 128);
-         *(pSrc+2*8) = clamp(PJPG_DESCALE(x42 + tmp3) + 128);
-         *(pSrc+3*8) = clamp(PJPG_DESCALE(x43 - x44)  + 128);
-         *(pSrc+4*8) = clamp(PJPG_DESCALE(x43 + x44)  + 128);
-         *(pSrc+5*8) = clamp(PJPG_DESCALE(x42 - tmp3) + 128);
-         *(pSrc+6*8) = clamp(PJPG_DESCALE(x41 - tmp2) + 128);
-         *(pSrc+7*8) = clamp(PJPG_DESCALE(x40 - x17)  + 128);
+         pDst[0*8] = PIXEL(x40 + x17);
+         pDst[1*8] = PIXEL(x41 + tmp2);
+         pDst[2*8] = PIXEL(x42 + tmp3);
+         pDst[3*8] = PIXEL(x43 - x44);
+         pDst[4*8] = PIXEL(x43 + x44);
+         pDst[5*8] = PIXEL(x42 - tmp3);
+         pDst[6*8] = PIXEL(x41 - tmp2);
+         pDst[7*8] = PIXEL(x40 - x17);
       }
 
-      pSrc++;      
+      pSrc++;
+      pDst++;
    }      
 }
 
-/*----------------------------------------------------------------------------*/
-static PJPG_INLINE uint8 addAndClamp(uint8 a, int16 b)
-{
-   b = a + b;
-   
-   if ((uint16)b > 255U)
-   {
-      if (b < 0)
-         return 0;
-      else if (b > 255)
-         return 255;
-   }
-      
-   return (uint8)b;
-}
-/*----------------------------------------------------------------------------*/
-static PJPG_INLINE uint8 subAndClamp(uint8 a, int16 b)
-{
-   b = a - b;
-
-   if ((uint16)b > 255U)
-   {
-      if (b < 0)
-         return 0;
-      else if (b > 255)
-         return 255;
-   }
-
-   return (uint8)b;
-}
-/*----------------------------------------------------------------------------*/
-// 103/256
-//R = Y + 1.402 (Cr-128)
-
-// 88/256, 183/256
-//G = Y - 0.34414 (Cb-128) - 0.71414 (Cr-128)
-
-// 198/256
-//B = Y + 1.772 (Cb-128)
-/*----------------------------------------------------------------------------*/
-// Cb upsample and accumulate, 4x4 to 8x8
-static void upsampleCb(uint8 srcOfs, uint8 dstOfs)
-{
-   // Cb - affects G and B
-   uint8 x, y;
-   int16* pSrc = gCoeffBuf + srcOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   uint8* pDstB = gMCUBufB + dstOfs;
-   for (y = 0; y < 4; y++)
-   {
-      for (x = 0; x < 4; x++)
-      {
-         uint8 cb = (uint8)*pSrc++;
-         int16 cbG, cbB;
-
-         cbG = ((cb * 88U) >> 8U) - 44U;
-         pDstG[0] = subAndClamp(pDstG[0], cbG);
-         pDstG[1] = subAndClamp(pDstG[1], cbG);
-         pDstG[8] = subAndClamp(pDstG[8], cbG);
-         pDstG[9] = subAndClamp(pDstG[9], cbG);
-
-         cbB = (cb + ((cb * 198U) >> 8U)) - 227U;
-         pDstB[0] = addAndClamp(pDstB[0], cbB);
-         pDstB[1] = addAndClamp(pDstB[1], cbB);
-         pDstB[8] = addAndClamp(pDstB[8], cbB);
-         pDstB[9] = addAndClamp(pDstB[9], cbB);
-
-         pDstG += 2;
-         pDstB += 2;
-      }
-
-      pSrc = pSrc - 4 + 8;
-      pDstG = pDstG - 8 + 16;
-      pDstB = pDstB - 8 + 16;
-   }
-}   
-/*----------------------------------------------------------------------------*/
-// Cb upsample and accumulate, 4x8 to 8x8
-static void upsampleCbH(uint8 srcOfs, uint8 dstOfs)
-{
-   // Cb - affects G and B
-   uint8 x, y;
-   int16* pSrc = gCoeffBuf + srcOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   uint8* pDstB = gMCUBufB + dstOfs;
-   for (y = 0; y < 8; y++)
-   {
-      for (x = 0; x < 4; x++)
-      {
-         uint8 cb = (uint8)*pSrc++;
-         int16 cbG, cbB;
-
-         cbG = ((cb * 88U) >> 8U) - 44U;
-         pDstG[0] = subAndClamp(pDstG[0], cbG);
-         pDstG[1] = subAndClamp(pDstG[1], cbG);
-
-         cbB = (cb + ((cb * 198U) >> 8U)) - 227U;
-         pDstB[0] = addAndClamp(pDstB[0], cbB);
-         pDstB[1] = addAndClamp(pDstB[1], cbB);
-
-         pDstG += 2;
-         pDstB += 2;
-      }
-
-      pSrc = pSrc - 4 + 8;
-   }
-}   
-/*----------------------------------------------------------------------------*/
-// Cb upsample and accumulate, 8x4 to 8x8
-static void upsampleCbV(uint8 srcOfs, uint8 dstOfs)
-{
-   // Cb - affects G and B
-   uint8 x, y;
-   int16* pSrc = gCoeffBuf + srcOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   uint8* pDstB = gMCUBufB + dstOfs;
-   for (y = 0; y < 4; y++)
-   {
-      for (x = 0; x < 8; x++)
-      {
-         uint8 cb = (uint8)*pSrc++;
-         int16 cbG, cbB;
-
-         cbG = ((cb * 88U) >> 8U) - 44U;
-         pDstG[0] = subAndClamp(pDstG[0], cbG);
-         pDstG[8] = subAndClamp(pDstG[8], cbG);
-
-         cbB = (cb + ((cb * 198U) >> 8U)) - 227U;
-         pDstB[0] = addAndClamp(pDstB[0], cbB);
-         pDstB[8] = addAndClamp(pDstB[8], cbB);
-
-         ++pDstG;
-         ++pDstB;
-      }
-
-      pDstG = pDstG - 8 + 16;
-      pDstB = pDstB - 8 + 16;
-   }
-}   
-/*----------------------------------------------------------------------------*/
-// 103/256
-//R = Y + 1.402 (Cr-128)
-
-// 88/256, 183/256
-//G = Y - 0.34414 (Cb-128) - 0.71414 (Cr-128)
-
-// 198/256
-//B = Y + 1.772 (Cb-128)
-/*----------------------------------------------------------------------------*/
-// Cr upsample and accumulate, 4x4 to 8x8
-static void upsampleCr(uint8 srcOfs, uint8 dstOfs)
-{
-   // Cr - affects R and G
-   uint8 x, y;
-   int16* pSrc = gCoeffBuf + srcOfs;
-   uint8* pDstR = gMCUBufR + dstOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   for (y = 0; y < 4; y++)
-   {
-      for (x = 0; x < 4; x++)
-      {
-         uint8 cr = (uint8)*pSrc++;
-         int16 crR, crG;
-
-         crR = (cr + ((cr * 103U) >> 8U)) - 179;
-         pDstR[0] = addAndClamp(pDstR[0], crR);
-         pDstR[1] = addAndClamp(pDstR[1], crR);
-         pDstR[8] = addAndClamp(pDstR[8], crR);
-         pDstR[9] = addAndClamp(pDstR[9], crR);
-         
-         crG = ((cr * 183U) >> 8U) - 91;
-         pDstG[0] = subAndClamp(pDstG[0], crG);
-         pDstG[1] = subAndClamp(pDstG[1], crG);
-         pDstG[8] = subAndClamp(pDstG[8], crG);
-         pDstG[9] = subAndClamp(pDstG[9], crG);
-         
-         pDstR += 2;
-         pDstG += 2;
-      }
-
-      pSrc = pSrc - 4 + 8;
-      pDstR = pDstR - 8 + 16;
-      pDstG = pDstG - 8 + 16;
-   }
-}   
-/*----------------------------------------------------------------------------*/
-// Cr upsample and accumulate, 4x8 to 8x8
-static void upsampleCrH(uint8 srcOfs, uint8 dstOfs)
-{
-   // Cr - affects R and G
-   uint8 x, y;
-   int16* pSrc = gCoeffBuf + srcOfs;
-   uint8* pDstR = gMCUBufR + dstOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   for (y = 0; y < 8; y++)
-   {
-      for (x = 0; x < 4; x++)
-      {
-         uint8 cr = (uint8)*pSrc++;
-         int16 crR, crG;
-
-         crR = (cr + ((cr * 103U) >> 8U)) - 179;
-         pDstR[0] = addAndClamp(pDstR[0], crR);
-         pDstR[1] = addAndClamp(pDstR[1], crR);
-         
-         crG = ((cr * 183U) >> 8U) - 91;
-         pDstG[0] = subAndClamp(pDstG[0], crG);
-         pDstG[1] = subAndClamp(pDstG[1], crG);
-         
-         pDstR += 2;
-         pDstG += 2;
-      }
-
-      pSrc = pSrc - 4 + 8;
-   }
-}   
-/*----------------------------------------------------------------------------*/
-// Cr upsample and accumulate, 8x4 to 8x8
-static void upsampleCrV(uint8 srcOfs, uint8 dstOfs)
-{
-   // Cr - affects R and G
-   uint8 x, y;
-   int16* pSrc = gCoeffBuf + srcOfs;
-   uint8* pDstR = gMCUBufR + dstOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   for (y = 0; y < 4; y++)
-   {
-      for (x = 0; x < 8; x++)
-      {
-         uint8 cr = (uint8)*pSrc++;
-         int16 crR, crG;
-
-         crR = (cr + ((cr * 103U) >> 8U)) - 179;
-         pDstR[0] = addAndClamp(pDstR[0], crR);
-         pDstR[8] = addAndClamp(pDstR[8], crR);
-
-         crG = ((cr * 183U) >> 8U) - 91;
-         pDstG[0] = subAndClamp(pDstG[0], crG);
-         pDstG[8] = subAndClamp(pDstG[8], crG);
-
-         ++pDstR;
-         ++pDstG;
-      }
-
-      pDstR = pDstR - 8 + 16;
-      pDstG = pDstG - 8 + 16;
-   }
-} 
-/*----------------------------------------------------------------------------*/
-// Convert Y to RGB
-static void copyY(uint8 dstOfs)
-{
-   uint8 i;
-   uint8* pRDst = gMCUBufR + dstOfs;
-   uint8* pGDst = gMCUBufG + dstOfs;
-   uint8* pBDst = gMCUBufB + dstOfs;
-   int16* pSrc = gCoeffBuf;
-   
-   for (i = 64; i > 0; i--)
-   {
-      uint8 c = (uint8)*pSrc++;
-      
-      *pRDst++ = c;
-      *pGDst++ = c;
-      *pBDst++ = c;
-   }
-}
-/*----------------------------------------------------------------------------*/
-// Cb convert to RGB and accumulate
-static void convertCb(uint8 dstOfs)
-{
-   uint8 i;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   uint8* pDstB = gMCUBufB + dstOfs;
-   int16* pSrc = gCoeffBuf;
-
-   for (i = 64; i > 0; i--)
-   {
-      uint8 cb = (uint8)*pSrc++;
-      int16 cbG, cbB;
-
-      cbG = ((cb * 88U) >> 8U) - 44U;
-      pDstG[0] = subAndClamp(pDstG[0], cbG);
-      ++pDstG;
-
-      cbB = (cb + ((cb * 198U) >> 8U)) - 227U;
-      pDstB[0] = addAndClamp(pDstB[0], cbB);
-      ++pDstB;
-   }
-}
-/*----------------------------------------------------------------------------*/
-// Cr convert to RGB and accumulate
-static void convertCr(uint8 dstOfs)
-{
-   uint8 i;
-   uint8* pDstR = gMCUBufR + dstOfs;
-   uint8* pDstG = gMCUBufG + dstOfs;
-   int16* pSrc = gCoeffBuf;
-
-   for (i = 64; i > 0; i--)
-   {
-      uint8 cr = (uint8)*pSrc++;
-      int16 crR, crG;
-
-      crR = (cr + ((cr * 103U) >> 8U)) - 179;
-      pDstR[0] = addAndClamp(pDstR[0], crR);
-      ++pDstR;
-
-      crG = ((cr * 183U) >> 8U) - 91;
-      pDstG[0] = subAndClamp(pDstG[0], crG);
-      ++pDstG;
-   }
-}
-/*----------------------------------------------------------------------------*/
-static void transformBlock(uint8 mcuBlock)
-{
-   idctRows();
-   idctCols();
-   
-   switch (gScanType)
-   {
-      case PJPG_GRAYSCALE:
-      {
-         // MCU size: 1, 1 block per MCU
-         copyY(0);
-         break;
-      }
-      case PJPG_YH1V1:
-      {
-         // MCU size: 8x8, 3 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               copyY(0);
-               break;
-            }
-            case 1:
-            {
-               convertCb(0);
-               break;
-            }
-            case 2:
-            {
-               convertCr(0);
-               break;
-            }
-         }
-
-         break;
-      }
-      case PJPG_YH1V2:
-      {
-         // MCU size: 8x16, 4 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               copyY(0);
-               break;
-            }
-            case 1:
-            {
-               copyY(128);
-               break;
-            }
-            case 2:
-            {
-               upsampleCbV(0, 0);
-               upsampleCbV(4*8, 128);
-               break;
-            }
-            case 3:
-            {
-               upsampleCrV(0, 0);
-               upsampleCrV(4*8, 128);
-               break;
-            }
-         }
-
-         break;
-      }        
-      case PJPG_YH2V1:
-      {
-         // MCU size: 16x8, 4 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               copyY(0);
-               break;
-            }
-            case 1:
-            {
-               copyY(64);
-               break;
-            }
-            case 2:
-            {
-               upsampleCbH(0, 0);
-               upsampleCbH(4, 64);
-               break;
-            }
-            case 3:
-            {
-               upsampleCrH(0, 0);
-               upsampleCrH(4, 64);
-               break;
-            }
-         }
-         
-         break;
-      }        
-      case PJPG_YH2V2:
-      {
-         // MCU size: 16x16, 6 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               copyY(0);
-               break;
-            }
-            case 1:
-            {
-               copyY(64);
-               break;
-            }
-            case 2:
-            {
-               copyY(128);
-               break;
-            }
-            case 3:
-            {
-               copyY(192);
-               break;
-            }
-            case 4:
-            {
-               upsampleCb(0, 0);
-               upsampleCb(4, 64);
-               upsampleCb(4*8, 128);
-               upsampleCb(4+4*8, 192);
-               break;
-            }
-            case 5:
-            {
-               upsampleCr(0, 0);
-               upsampleCr(4, 64);
-               upsampleCr(4*8, 128);
-               upsampleCr(4+4*8, 192);
-               break;
-            }
-         }
-
-         break;
-      }         
-   }      
-}
 //------------------------------------------------------------------------------
-static void transformBlockReduce(uint8 mcuBlock)
+// The 8x8 pixels of a block. Returns 1 if they are all the same.
+static uint8 transformBlock(uint8* pDst, uint8 rows)
 {
-   uint8 c = clamp(PJPG_DESCALE(gCoeffBuf[0]) + 128);
-   int16 cbG, cbB, crR, crG;
+   uint8 i;
 
-   switch (gScanType)
+   if (!rows)
    {
-      case PJPG_GRAYSCALE:
-      {
-         // MCU size: 1, 1 block per MCU
-         gMCUBufR[0] = c;
-         break;
-      }
-      case PJPG_YH1V1:
-      {
-         // MCU size: 8x8, 3 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               gMCUBufR[0] = c;
-               gMCUBufG[0] = c;
-               gMCUBufB[0] = c;
-               break;
-            }
-            case 1:
-            {
-               cbG = ((c * 88U) >> 8U) - 44U;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], cbG);
-
-               cbB = (c + ((c * 198U) >> 8U)) - 227U;
-               gMCUBufB[0] = addAndClamp(gMCUBufB[0], cbB);
-               break;
-            }
-            case 2:
-            {
-               crR = (c + ((c * 103U) >> 8U)) - 179;
-               gMCUBufR[0] = addAndClamp(gMCUBufR[0], crR);
-
-               crG = ((c * 183U) >> 8U) - 91;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], crG);
-               break;
-            }
-         }
-
-         break;
-      }
-      case PJPG_YH1V2:
-      {
-         // MCU size: 8x16, 4 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               gMCUBufR[0] = c;
-               gMCUBufG[0] = c;
-               gMCUBufB[0] = c;
-               break;
-            }
-            case 1:
-            {
-               gMCUBufR[128] = c;
-               gMCUBufG[128] = c;
-               gMCUBufB[128] = c;
-               break;
-            }
-            case 2:
-            {
-               cbG = ((c * 88U) >> 8U) - 44U;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], cbG);
-               gMCUBufG[128] = subAndClamp(gMCUBufG[128], cbG);
-
-               cbB = (c + ((c * 198U) >> 8U)) - 227U;
-               gMCUBufB[0] = addAndClamp(gMCUBufB[0], cbB);
-               gMCUBufB[128] = addAndClamp(gMCUBufB[128], cbB);
-
-               break;
-            }
-            case 3:
-            {
-               crR = (c + ((c * 103U) >> 8U)) - 179;
-               gMCUBufR[0] = addAndClamp(gMCUBufR[0], crR);
-               gMCUBufR[128] = addAndClamp(gMCUBufR[128], crR);
-
-               crG = ((c * 183U) >> 8U) - 91;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], crG);
-               gMCUBufG[128] = subAndClamp(gMCUBufG[128], crG);
-
-               break;
-            }
-         }
-         break;
-      }
-      case PJPG_YH2V1:
-      {
-         // MCU size: 16x8, 4 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               gMCUBufR[0] = c;
-               gMCUBufG[0] = c;
-               gMCUBufB[0] = c;
-               break;
-            }
-            case 1:
-            {
-               gMCUBufR[64] = c;
-               gMCUBufG[64] = c;
-               gMCUBufB[64] = c;
-               break;
-            }
-            case 2:
-            {
-               cbG = ((c * 88U) >> 8U) - 44U;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], cbG);
-               gMCUBufG[64] = subAndClamp(gMCUBufG[64], cbG);
-
-               cbB = (c + ((c * 198U) >> 8U)) - 227U;
-               gMCUBufB[0] = addAndClamp(gMCUBufB[0], cbB);
-               gMCUBufB[64] = addAndClamp(gMCUBufB[64], cbB);
-
-               break;
-            }
-            case 3:
-            {
-               crR = (c + ((c * 103U) >> 8U)) - 179;
-               gMCUBufR[0] = addAndClamp(gMCUBufR[0], crR);
-               gMCUBufR[64] = addAndClamp(gMCUBufR[64], crR);
-
-               crG = ((c * 183U) >> 8U) - 91;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], crG);
-               gMCUBufG[64] = subAndClamp(gMCUBufG[64], crG);
-
-               break;
-            }
-         }
-         break;
-      }
-      case PJPG_YH2V2:
-      {
-         // MCU size: 16x16, 6 blocks per MCU
-         switch (mcuBlock)
-         {
-            case 0:
-            {
-               gMCUBufR[0] = c;
-               gMCUBufG[0] = c;
-               gMCUBufB[0] = c;
-               break;
-            }
-            case 1:
-            {
-               gMCUBufR[64] = c;
-               gMCUBufG[64] = c;
-               gMCUBufB[64] = c;
-               break;
-            }
-            case 2:
-            {
-               gMCUBufR[128] = c;
-               gMCUBufG[128] = c;
-               gMCUBufB[128] = c;
-               break;
-            }
-            case 3:
-            {
-               gMCUBufR[192] = c;
-               gMCUBufG[192] = c;
-               gMCUBufB[192] = c;
-               break;
-            }
-            case 4:
-            {
-               cbG = ((c * 88U) >> 8U) - 44U;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], cbG);
-               gMCUBufG[64] = subAndClamp(gMCUBufG[64], cbG);
-               gMCUBufG[128] = subAndClamp(gMCUBufG[128], cbG);
-               gMCUBufG[192] = subAndClamp(gMCUBufG[192], cbG);
-
-               cbB = (c + ((c * 198U) >> 8U)) - 227U;
-               gMCUBufB[0] = addAndClamp(gMCUBufB[0], cbB);
-               gMCUBufB[64] = addAndClamp(gMCUBufB[64], cbB);
-               gMCUBufB[128] = addAndClamp(gMCUBufB[128], cbB);
-               gMCUBufB[192] = addAndClamp(gMCUBufB[192], cbB);
-
-               break;
-            }
-            case 5:
-            {
-               crR = (c + ((c * 103U) >> 8U)) - 179;
-               gMCUBufR[0] = addAndClamp(gMCUBufR[0], crR);
-               gMCUBufR[64] = addAndClamp(gMCUBufR[64], crR);
-               gMCUBufR[128] = addAndClamp(gMCUBufR[128], crR);
-               gMCUBufR[192] = addAndClamp(gMCUBufR[192], crR);
-
-               crG = ((c * 183U) >> 8U) - 91;
-               gMCUBufG[0] = subAndClamp(gMCUBufG[0], crG);
-               gMCUBufG[64] = subAndClamp(gMCUBufG[64], crG);
-               gMCUBufG[128] = subAndClamp(gMCUBufG[128], crG);
-               gMCUBufG[192] = subAndClamp(gMCUBufG[192], crG);
-
-               break;
-            }
-         }
-         break;
-      }
+      memset(pDst, PIXEL(gCoeffBuf[0]), 64);
+      return 1;
    }
+
+   idctRows(rows);
+   if (rows == 1)
+   {
+      // all rows are the same
+      for (i = 0; i < 8; i++)
+         pDst[i] = PIXEL(gCoeffBuf[i]);
+      for (i = 8; i < 64; i += 8)
+         memcpy(pDst + i, pDst, 8);
+   }
+   else
+      idctCols(pDst);
+   memset(gCoeffBuf, 0, sizeof(gCoeffBuf));
+   return 0;
 }
 //------------------------------------------------------------------------------
 static uint8 decodeNextMCU(void)
@@ -2137,128 +1491,72 @@ static uint8 decodeNextMCU(void)
       gRestartsLeft--;
    }      
    
+   gMCUFlat = 0;
    for (mcuBlock = 0; mcuBlock < gMaxBlocksPerMCU; mcuBlock++)
    {
       uint8 componentID = gMCUOrg[mcuBlock];
-      uint8 compQuant = gCompQuant[componentID];	
-      uint8 compDCTab = gCompDCTab[componentID];
-      uint8 numExtraBits, compACTab, k;
-      const int16* pQ = compQuant ? gQuant1 : gQuant0;
-      uint16 r, dc;
+      uint8 acTab = gCompACTab[componentID] + 2;
+      uint8 wanted = componentID ? (gPlanes & PJPG_CHROMA) : (gPlanes & PJPG_LUMA);
+      uint8 rows = 0;
+      const int16* pQ = gCompQuant[componentID] ? gQuant1 : gQuant0;
+      uint8 k, r;
 
-      uint8 s = huffDecode(compDCTab ? &gHuffTab1 : &gHuffTab0, compDCTab ? gHuffVal1 : gHuffVal0);
+      uint8 s = huffDecode(gCompDCTab[componentID]) & 15;
       
-      r = 0;
-      numExtraBits = s & 0xF;
-      if (numExtraBits)
-         r = getBits2(numExtraBits);
-      dc = huffExtend(r, s);
-            
-      dc = dc + gLastDC[componentID];
-      gLastDC[componentID] = dc;
-            
-      gCoeffBuf[0] = dc * pQ[0];
+      if (s)
+         gLastDC[componentID] += scanValue(s);
 
-      compACTab = gCompACTab[componentID];
-
-      if (gReduce)
+      // gCoeffBuf is 0 here, apart from the DC component
+      for (k = 1; k < 64; k++)
       {
-         // Decode, but throw out the AC coefficients in reduce mode.
-         for (k = 1; k < 64; k++)
+         s = huffDecode(acTab);
+         r = s >> 4;
+         s &= 15;
+
+         if (s)
          {
-            s = huffDecode(compACTab ? &gHuffTab3 : &gHuffTab2, compACTab ? gHuffVal3 : gHuffVal2);
+            int16 ac = scanValue(s);
 
-            numExtraBits = s & 0xF;
-            if (numExtraBits)
-               getBits2(numExtraBits);
-
-            r = s >> 4;
-            s &= 15;
-
-            if (s)
+            k += r;
+            if (k > 63)
             {
-               if (r)
-               {
-                  if ((k + r) > 63)
-                     return PJPG_DECODE_ERROR;
-
-                  k = (uint8)(k + r);
-               }
+               memset(gCoeffBuf, 0, sizeof(gCoeffBuf));
+               return PJPG_DECODE_ERROR;
             }
-            else
+            if (wanted)
             {
-               if (r == 15)
-               {
-                  if ((k + 16) > 64)
-                     return PJPG_DECODE_ERROR;
+               static const uint8 bit[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
+               uint8 z = ZAG[k];
 
-                  k += (16 - 1); // - 1 because the loop counter is k
-               }
-               else
-                  break;
+               gCoeffBuf[z] = ac * pQ[k];
+               rows |= bit[z >> 3];
             }
          }
-
-         transformBlockReduce(mcuBlock); 
+         else
+         {
+            if (r != 15)
+               break;
+            k += 15;           // and 1 by the loop
+            if (k > 63)
+            {
+               memset(gCoeffBuf, 0, sizeof(gCoeffBuf));
+               return PJPG_DECODE_ERROR;
+            }
+         }
       }
-      else
+
+      if (wanted)
       {
-         // Decode and dequantize AC coefficients
-         for (k = 1; k < 64; k++)
-         {
-            uint16 extraBits;
+         uint8* pDst;
 
-            s = huffDecode(compACTab ? &gHuffTab3 : &gHuffTab2, compACTab ? gHuffVal3 : gHuffVal2);
+         if (componentID == 0)
+            pDst = gMCUBufY + ((gScanType == PJPG_YH1V2) ? mcuBlock << 7 : mcuBlock << 6);
+         else
+            pDst = (componentID == 1) ? gMCUBufCb : gMCUBufCr;
 
-            extraBits = 0;
-            numExtraBits = s & 0xF;
-            if (numExtraBits)
-               extraBits = getBits2(numExtraBits);
-
-            r = s >> 4;
-            s &= 15;
-
-            if (s)
-            {
-               int16 ac;
-
-               if (r)
-               {
-                  if ((k + r) > 63)
-                     return PJPG_DECODE_ERROR;
-
-                  while (r)
-                  {
-                     gCoeffBuf[ZAG[k++]] = 0;
-                     r--;
-                  }
-               }
-
-               ac = huffExtend(extraBits, s);
-               
-               gCoeffBuf[ZAG[k]] = ac * pQ[k]; 
-            }
-            else
-            {
-               if (r == 15)
-               {
-                  if ((k + 16) > 64)
-                     return PJPG_DECODE_ERROR;
-                  
-                  for (r = 16; r > 0; r--)
-                     gCoeffBuf[ZAG[k++]] = 0;
-                  
-                  k--; // - 1 because the loop counter is k
-               }
-               else
-                  break;
-            }
-         }
-         
-         while (k < 64)
-            gCoeffBuf[ZAG[k++]] = 0;
-
-         transformBlock(mcuBlock); 
+         gCoeffBuf[0] = gLastDC[componentID] * pQ[0];
+         if (transformBlock(pDst, rows))
+            gMCUFlat |= 1 << mcuBlock;
       }
    }
          
@@ -2290,7 +1588,12 @@ unsigned char pjpeg_decode_mcu(void)
    return 0;
 }
 //------------------------------------------------------------------------------
-unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data, unsigned char reduce)
+void pjpeg_set_planes(unsigned char planes)
+{
+   gPlanes = planes;
+}
+//------------------------------------------------------------------------------
+unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data)
 {
    uint8 status;
    
@@ -2298,12 +1601,12 @@ unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_call
    pInfo->m_MCUSPerRow = 0; pInfo->m_MCUSPerCol = 0;
    pInfo->m_scanType = PJPG_GRAYSCALE;
    pInfo->m_MCUWidth = 0; pInfo->m_MCUHeight = 0;
-   pInfo->m_pMCUBufR = (unsigned char*)0; pInfo->m_pMCUBufG = (unsigned char*)0; pInfo->m_pMCUBufB = (unsigned char*)0;
 
    g_pNeedBytesCallback = pNeed_bytes_callback;
    g_pCallback_data = pCallback_data;
    gCallbackStatus = 0;
-   gReduce = reduce;
+   gPlanes = PJPG_LUMA | PJPG_CHROMA;
+   memset(gCoeffBuf, 0, sizeof(gCoeffBuf));
     
    status = init();
    if ((status) || (gCallbackStatus))
@@ -2325,7 +1628,6 @@ unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_call
    pInfo->m_scanType = gScanType;
    pInfo->m_MCUSPerRow = gMaxMCUSPerRow; pInfo->m_MCUSPerCol = gMaxMCUSPerCol;
    pInfo->m_MCUWidth = gMaxMCUXSize; pInfo->m_MCUHeight = gMaxMCUYSize;
-   pInfo->m_pMCUBufR = gMCUBufR; pInfo->m_pMCUBufG = gMCUBufG; pInfo->m_pMCUBufB = gMCUBufB;
       
    return 0;
 }

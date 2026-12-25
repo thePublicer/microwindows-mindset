@@ -79,48 +79,44 @@ typedef struct
    // MCU width/height in pixels (each is either 8 or 16 depending on the scan type)
    int m_MCUWidth;
    int m_MCUHeight;
-
-   // m_pMCUBufR, m_pMCUBufG, and m_pMCUBufB are pointers to internal MCU Y or RGB pixel component buffers.
-   // Each time pjpegDecodeMCU() is called successfully these buffers will be filled with 8x8 pixel blocks of Y or RGB pixels.
-   // Each MCU consists of (m_MCUWidth/8)*(m_MCUHeight/8) Y/RGB blocks: 1 for greyscale/no subsampling, 2 for H1V2/H2V1, or 4 blocks for H2V2 sampling factors. 
-   // Each block is a contiguous array of 64 (8x8) bytes of a single component: either Y for grayscale images, or R, G or B components for color images.
-   //
-   // The 8x8 pixel blocks are organized in these byte arrays like this:
-   //
-   // PJPG_GRAYSCALE: Each MCU is decoded to a single block of 8x8 grayscale pixels. 
-   // Only the values in m_pMCUBufR are valid. Each 8 bytes is a row of pixels (raster order: left to right, top to bottom) from the 8x8 block.
-   //
-   // PJPG_H1V1: Each MCU contains is decoded to a single block of 8x8 RGB pixels.
-   //
-   // PJPG_YH2V1: Each MCU is decoded to 2 blocks, or 16x8 pixels.
-   // The 2 RGB blocks are at byte offsets: 0, 64
-   //
-   // PJPG_YH1V2: Each MCU is decoded to 2 blocks, or 8x16 pixels. 
-   // The 2 RGB blocks are at byte offsets: 0, 
-   //                                       128
-   //
-   // PJPG_YH2V2: Each MCU is decoded to 4 blocks, or 16x16 pixels.
-   // The 2x2 block array is organized at byte offsets:   0,  64, 
-   //                                                   128, 192
-   //
-   // It is up to the caller to copy or blit these pixels from these buffers into the destination bitmap.
-   unsigned char *m_pMCUBufR;
-   unsigned char *m_pMCUBufG;
-   unsigned char *m_pMCUBufB;
 } pjpeg_image_info_t;
+
+// pjpeg_decode_mcu() fills these buffers with blocks of 8x8 bytes, in rows from the top.
+//
+// Y has (m_MCUWidth/8)*(m_MCUHeight/8) blocks, at these offsets:
+//    PJPG_GRAYSCALE, PJPG_YH1V1: 0
+//    PJPG_YH2V1: 0, 64
+//    PJPG_YH1V2: 0,
+//                128
+//    PJPG_YH2V2: 0,   64,
+//                128, 192
+//
+// Cb and Cr have one block for all of the MCU, and nothing for PJPG_GRAYSCALE.
+extern unsigned char gMCUBufY[256];
+extern unsigned char gMCUBufCb[64];
+extern unsigned char gMCUBufCr[64];
+
+// A bit for each block that has the same value everywhere, in the order of the file: from bit 0
+// on the blocks of Y, then Cb and Cr.
+extern unsigned char gMCUFlat;
 
 typedef unsigned char (*pjpeg_need_bytes_callback_t)(unsigned char* pBuf, unsigned char buf_size, unsigned char *pBytes_actually_read, void *pCallback_data);
 
 // Initializes the decompressor. Returns 0 on success, or one of the above error codes on failure.
 // pNeed_bytes_callback will be called to fill the decompressor's internal input buffer.
-// If reduce is 1, only the first pixel of each block will be decoded. This mode is much faster because it skips the AC dequantization, IDCT and chroma upsampling of every image pixel.
 // Not thread safe.
-unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data, unsigned char reduce);
+unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data);
 
 // Decompresses the file's next MCU. Returns 0 on success, PJPG_NO_MORE_BLOCKS if no more blocks are available, or an error code.
 // Must be called a total of m_MCUSPerRow*m_MCUSPerCol times to completely decompress the image.
 // Not thread safe.
 unsigned char pjpeg_decode_mcu(void);
+
+// What the next calls of pjpeg_decode_mcu() put in the buffers. The rest is only skipped,
+// which is faster. All after pjpeg_decode_init().
+#define PJPG_LUMA   1
+#define PJPG_CHROMA 2
+void pjpeg_set_planes(unsigned char planes);
 
 #ifdef __cplusplus
 }

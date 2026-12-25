@@ -96,6 +96,9 @@
 #ifndef MW_FEATURE_AREAS
 #define MW_FEATURE_AREAS 1      /* =1 for GrArea, GrReadArea, GrStretchArea */
 #endif
+#ifndef MW_FEATURE_AREA
+#define MW_FEATURE_AREA MW_FEATURE_AREAS	/* =1 for GrArea, also without the others*/
+#endif
 #ifndef MW_FEATURE_TINY
 #define MW_FEATURE_TINY 0	    /* =1 to drop various less-used features */
 #endif

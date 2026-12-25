@@ -931,7 +931,7 @@ GrReadAreaWrapper(void *r)
 static void
 GrAreaWrapper(void *r)
 {
-#if MW_FEATURE_AREAS
+#if MW_FEATURE_AREA
 	nxAreaReq *req = r;
 
 	GrArea(req->drawid, req->gcid, req->x, req->y, req->width, req->height,

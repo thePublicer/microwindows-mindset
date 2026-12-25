@@ -48,13 +48,16 @@ all: $(PROGS)
 $(BIN)nxcalc: nxcalc.o $(NXLIB)
 	$(LD) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+# decoding needs a fast CPU or fast code
+JPEGFLAGS = -O2 -finline-functions-called-once -fno-align-functions -fno-align-loops -fno-align-jumps -fno-align-labels
+
 # Compile picojpeg
 picojpeg.o: picojpeg.c picojpeg.h
-	$(CC) $(CFLAGS) -c picojpeg.c -o picojpeg.o
+	$(CC) $(CFLAGS) $(JPEGFLAGS) -c picojpeg.c -o picojpeg.o
 
 # Compile nxjpeg
 nxjpeg.o: nxjpeg.c picojpeg.h
-	$(CC) $(CFLAGS) -c nxjpeg.c -o nxjpeg.o
+	$(CC) $(CFLAGS) $(JPEGFLAGS) -c nxjpeg.c -o nxjpeg.o
 
 # Link everything
 $(BIN)nxdsktop: nxdsktop.o $(NXLIB)

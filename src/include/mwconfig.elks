@@ -20,6 +20,9 @@
 #define MW_FEATURE_PALETTE  1   /* =1 for palette support*/
 #define SCREEN_DEPTH        4
 #define MW_FEATURE_AREAS    0   /* =1 for GrArea, GrReadArea, GrStretchArea */
+#if SCREEN_MINDSET
+#define MW_FEATURE_AREA     1   /* =1 for GrArea, also without the others*/
+#endif
 #define MW_FEATURE_TINY     1   /* =1 to drop various less-used features */
 #define MW_FEATURE_CLIENTDATA 0 /* =1 for copy/paste support */
 #define TRANSLATE_ESCAPE_SEQUENCES 1    /* =1 to parse fnkeys w/tty driver*/

@@ -3116,7 +3116,7 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
 	SERVER_UNLOCK();
 }
 
-#if MW_FEATURE_AREAS
+#if MW_FEATURE_AREA
 /*
  * Draw a rectangular area in the specified drawable using the specified
  * graphics context.  This differs from rectangle drawing in that the
@@ -3141,6 +3141,9 @@ GrArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
 	SERVER_UNLOCK();
 }
 
+#endif
+
+#if MW_FEATURE_AREAS
 /*
  * Read the color values from the specified rectangular area of the
  * specified drawable into a supplied buffer.  If the drawable is a

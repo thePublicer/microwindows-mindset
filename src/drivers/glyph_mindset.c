@@ -1,4 +1,5 @@
-/* Text for the Mindset's modes of 1, 2 and 4 bits per pixel, on the screen or in memory.
+/* Text for the Mindset's modes of 1, 2 and 4 bits per pixel, on the screen or in memory,
+ * and pixels of GrArea at the end.
  *
  * A glyph is drawn in columns of one word, 16, 8 or 4 pixels: for every row the pixels of the
  * column are rotated to the lowest bits of a word and expanded with a table. The highest bits
@@ -192,5 +193,75 @@ void mindset_glyph(PSD p, PMWBLITPARMS gc)
         x += n;
         srcx += n;
         left -= n;
+    }
+}
+
+/* Draw pixels that have a byte each, for GdArea. */
+void mindset_area(PSD p, PMWBLITPARMS gc)
+{
+    int bpp = p->bpp;
+    int log = 3 - (bpp >> 1);                   /* log2 of pixels in a byte */
+    unsigned int last = (1 << log) - 1;
+    const unsigned char *row = (const unsigned char *)gc->data +
+        gc->src_pitch * (unsigned int)gc->srcy + gc->srcx;
+    unsigned int dst = (unsigned int)gc->dsty * p->pitch + ((unsigned int)gc->dstx >> log);
+    unsigned int seg = tandy_screen_segment;
+    int height;
+
+    if (!(p->flags & PSF_SCREEN)) {
+        dst += (unsigned int)p->addr;
+        __asm__ ("mov %%ds, %0" : "=r"(seg));
+    }
+    for (height = gc->height; height > 0; height--) {
+        const unsigned char *src = row;
+        unsigned int off = dst, x = gc->dstx;
+        int left = gc->width;
+
+        while (left > 0) {
+            unsigned int n = last + 1, value = 0, mask = 0;
+
+            if (bpp == 4 && !(x & 1) && left > 1) {
+                n = left >> 1;
+                left &= 1;
+                __asm__ volatile (
+                    "push %%es\n\t"
+                    "push %%ds\n\t"
+                    "mov %3, %%es\n\t"
+                    "push %%ss\n\t"           /* the compiler may use DS for the screen */
+                    "pop %%ds\n\t"
+                    "cld\n"
+                    "1:\tlodsw\n\t"
+                    "shl %%al\n\t"
+                    "shl %%al\n\t"
+                    "shl %%al\n\t"
+                    "shl %%al\n\t"
+                    "or %%ah, %%al\n\t"
+                    "stosb\n\t"
+                    "loop 1b\n\t"
+                    "pop %%ds\n\t"
+                    "pop %%es"
+                    : "+S"(src), "+D"(off), "+c"(n) : "r"(seg) : "ax", "cc", "memory");
+                x = 0;
+                continue;
+            }
+            do {                                /* a byte */
+                value <<= bpp;
+                mask <<= bpp;
+                if (n + (x & last) <= last + 1 && left > 0) {
+                    value |= *src++;
+                    mask |= (1 << bpp) - 1;
+                    left--;
+                }
+            } while (--n);
+            {
+                FARADDR a = MK_FP(seg, off);
+
+                *a = (*a & ~mask) | value;
+            }
+            off++;
+            x = 0;
+        }
+        row += gc->src_pitch;
+        dst += p->pitch;
     }
 }

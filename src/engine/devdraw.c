@@ -1408,6 +1408,28 @@ GdReadArea(PSD psd, MWCOORD x, MWCOORD y, MWCOORD width, MWCOORD height, MWPIXEL
 	GdFixCursor(psd);
 }
 
+#if MW_FEATURE_AREA && !MW_FEATURE_AREAS
+/* Draw a rectangle of pixels, a byte each. Only MWPF_PALETTE is supported.*/
+void
+GdArea(PSD psd, MWCOORD x, MWCOORD y, MWCOORD width, MWCOORD height, void *pixels, int pixtype)
+{
+	MWBLITPARMS parms;
+
+	if (pixtype != MWPF_PALETTE)
+		return;
+	parms.width = width;
+	parms.height = height;
+	parms.dstx = x;
+	parms.dsty = y;
+	parms.srcx = 0;
+	parms.srcy = 0;
+	parms.src_pitch = width;
+	parms.data = pixels;
+	parms.srcpsd = NULL;
+	GdConvBlitInternal(psd, &parms, mindset_area);
+}
+#endif
+
 #if MW_FEATURE_AREAS
 static void GdAreaByPoint(PSD psd, MWCOORD x, MWCOORD y, MWCOORD width, MWCOORD height,
 				void *pixels, int pixtype);
