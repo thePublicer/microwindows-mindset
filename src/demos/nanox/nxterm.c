@@ -89,6 +89,7 @@
  * globals
  */
 GR_WINDOW_ID w1;                /* id for window */
+GR_WINDOW_ID grip;              /* invisible, in the bottom right corner */
 GR_GC_ID gc1;                   /* graphics context */
 GR_FONT_ID regFont;
 /* GR_FONT_ID boldFont; */
@@ -168,16 +169,17 @@ void    rendition(int escvalue);
  * once for all lines and draws what changed.
  * Coordinates are in pixels but always of whole characters.
  */
-static char     cells[stdrow][stdcol];
-static unsigned char attrs[stdrow][stdcol];     /* color numbers, foreground in high bits */
-static unsigned char changed[stdrow][2];        /* first column to draw, and after the last */
+static int      maxcol, maxrow;                 /* largest window on this screen */
+static char     **cells;                        /* rows of maxcol characters */
+static unsigned char **attrs;                   /* color numbers, foreground in high bits */
+static unsigned char (*changed)[2];             /* first column to draw, and after the last */
 static int      shift, shifttop, shiftbottom;   /* rows to scroll up, or down if negative */
 static GR_COLOR colors[16];                     /* colors in use, by number */
 static int      ncolors;
 static int      fgnum, bgnum;                   /* current colors */
 static int      gcfg = -1, gcbg = -1;           /* colors in gc1, -1 if others */
 static int      offbottom;                      /* window extends below the screen */
-static char     wrapped[stdrow];                /* text goes on in the next row */
+static char     *wrapped;                       /* text goes on in the next row */
 
 /*
  * The left button selects text and copies it when released, the right button pastes.
@@ -190,11 +192,26 @@ static char     wrapped[stdrow];                /* text goes on in the next row 
                     GR_EVENT_MASK_FOCUS_IN | GR_EVENT_MASK_FOCUS_OUT | \
                     GR_EVENT_MASK_UPDATE | GR_EVENT_MASK_CLOSE_REQ)
 
-static char     clip[stdrow * (stdcol + 1)];
+static char     *clip;
+static int      clipsize;
 static int      cliplen, pastepos;              /* pasting if pastepos < cliplen */
 static int      selecting;                      /* left button is down */
 static int      selected;                       /* selection is shown */
 static int      selstart, selend;
+
+/*
+ * The window is resized by dragging the grip. An outline shows the new size, in whole
+ * characters. The window manager may set any size, which is then rounded.
+ */
+#define GRIP        8                           /* size in pixels */
+#define GRIP_EVENTS (GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP)
+#define MINCOL      16
+#define MINROW      3
+
+static int      sizing;                         /* button is down on the grip */
+static int      newcol, newrow;
+static int      left, top;                      /* of the window on the screen */
+static int      gripx, gripy;                   /* from the button to the corner */
 
 static int
 color_number(GR_COLOR c)
@@ -275,12 +292,51 @@ fill_cells(int x, int y, int w, int h)
     }
 }
 
+/* columns x to the last one of the buffer, also those not shown */
+static void
+blank(int y, int x)
+{
+    memset(&cells[y][x], ' ', maxcol - x);
+    memset(&attrs[y][x], color_number(stdbackground) * 0x11, maxcol - x);
+    wrapped[y] = 0;
+}
+
 static void
 init_cells(void)
 {
-    memset(cells, ' ', sizeof(cells));
-    memset(attrs, color_number(stdbackground) * 0x11, sizeof(attrs));
-    memset(wrapped, 0, sizeof(wrapped));
+    int     y;
+
+    for (y = 0; y < maxrow; y++)
+        blank(y, 0);
+}
+
+/* get memory for the largest window */
+static int
+alloc_cells(void)
+{
+    char    *p;
+    int     y;
+
+    maxcol = (si.cols - 4) / fonw;
+    maxrow = (si.rows - 30) / fonh;
+    if (maxcol > 250)                           /* they are in bytes */
+        maxcol = 250;
+    if (maxrow > 125)
+        maxrow = 125;
+    clipsize = maxrow * (maxcol + 1);
+    cells = malloc(maxrow * sizeof(*cells));
+    attrs = malloc(maxrow * sizeof(*attrs));
+    changed = calloc(maxrow, sizeof(*changed));
+    wrapped = malloc(maxrow);
+    clip = malloc(clipsize);
+    p = malloc(maxrow * maxcol * 2);
+    if (!cells || !attrs || !changed || !wrapped || !clip || !p)
+        return -1;
+    for (y = 0; y < maxrow; y++) {
+        cells[y] = p + y * maxcol;
+        attrs[y] = (unsigned char *)p + (maxrow + y) * maxcol;
+    }
+    return 0;
 }
 
 static void
@@ -456,8 +512,8 @@ move_rows(int top, int bottom, int n)
         from += n;
     else
         to -= n;
-    memmove(cells[to], cells[from], h * stdcol);
-    memmove(attrs[to], attrs[from], h * stdcol);
+    memmove(cells[to], cells[from], h * maxcol);
+    memmove(attrs[to], attrs[from], h * maxcol);
     memmove(changed[to], changed[from], h * sizeof(changed[0]));
     memmove(&wrapped[to], &wrapped[from], h);
 }
@@ -474,20 +530,146 @@ expose(GR_EVENT_EXPOSURE *ev)
         draw_row(y, 0, col);
 }
 
-/* see if the window extends outside the screen, positions are relative to parents */
+/* where the window is, and if it extends below the screen. Positions are relative to parents */
 static void
 check_offscreen(void)
 {
     GR_WINDOW_INFO info;
     GR_WINDOW_ID wid = w1;
-    int     bottom = winh;
 
+    left = top = 0;
     while (wid && wid != GR_ROOT_WINDOW_ID) {
         GrGetWindowInfo(wid, &info);
-        bottom += info.y;
+        left += info.x;
+        top += info.y;
         wid = info.parent;
     }
-    offbottom = bottom > si.rows;
+    offbottom = top + winh > si.rows;
+}
+
+/* tell the programs, the shell and vi ask for it. ELKS sends SIGWINCH, too */
+static void
+send_size(void)
+{
+#ifdef TIOCSWINSZ
+    struct winsize ws;
+
+    ws.ws_col = col;
+    ws.ws_row = row;
+    ws.ws_xpixel = ws.ws_ypixel = 0;
+    ioctl(termfd, TIOCSWINSZ, &ws);
+#endif
+}
+
+/*
+ * Change the size of the text. The left part stays, and the rows down to the cursor, if
+ * there are too many. The window must be drawn again.
+ */
+static void
+set_size(int c, int r)
+{
+    int     y, n = cury - (r - 1);
+
+    if (n > 0) {
+        memmove(cells[0], cells[n], r * maxcol);
+        memmove(attrs[0], attrs[n], r * maxcol);
+        cury -= n;
+    }
+    for (y = 0; y < maxrow; y++)
+        blank(y, y >= r || y >= row ? 0 : c < col ? c : col);
+    if (curx >= c)
+        curx = c - 1;
+    savx = savy = savex = savey = 0;
+    wrapnext = 0;
+    col = c;
+    row = r;
+    winw = c * fonw;
+    winh = r * fonh;
+    scrolltop = 0;
+    scrollbottom = r;
+    curvis = 0;
+    selected = 0;
+    if (selecting) {
+        selecting = 0;
+        GrSelectEvents(w1, EVENTS);
+    }
+    GrMoveWindow(grip, winw - GRIP, winh - GRIP);
+    send_size();
+}
+
+static int
+limit(int n, int min, int max)
+{
+    return n > max ? max : n < min ? min : n;
+}
+
+/* use the size that the window has now. Events may tell an older one */
+static void
+check_size(void)
+{
+    GR_WINDOW_INFO info;
+    int     y, c, r;
+
+    GrGetWindowInfo(w1, &info);
+    if (info.width == winw && info.height == winh)
+        return;
+    c = limit(info.width / fonw, MINCOL, maxcol);
+    r = limit(info.height / fonh, MINROW, maxrow);
+    set_size(c, r);
+    if (info.width != winw || info.height != winh)
+        GrResizeWindow(w1, winw, winh);         /* is exposed again */
+    else {
+        for (y = 0; y < row; y++)
+            mark(y, 0, col);
+        update();
+    }
+}
+
+/* draw or remove the outline */
+static void
+outline(void)
+{
+    GrSetGCMode(gc1, GR_MODE_XOR | GR_MODE_EXCLUDECHILDREN);
+    GrSetGCForeground(gc1, WHITE);
+    GrRect(GR_ROOT_WINDOW_ID, gc1, left - 1, top - 1, newcol * fonw + 2, newrow * fonh + 2);
+    GrSetGCMode(gc1, GR_MODE_COPY);
+    gcfg = -1;
+}
+
+static void
+grip_move(int x, int y)
+{
+    int     c = limit((x + gripx - left + fonw / 2) / fonw, MINCOL, maxcol);
+    int     r = limit((y + gripy - top + fonh / 2) / fonh, MINROW, maxrow);
+
+    if (c == newcol && r == newrow)
+        return;
+    outline();
+    newcol = c;
+    newrow = r;
+    outline();
+}
+
+static void
+grip_button(GR_EVENT_BUTTON *ev, int down)
+{
+    if (!(ev->changebuttons & GR_BUTTON_L) || down == sizing)
+        return;
+    if (down) {
+        check_offscreen();
+        gripx = left + winw - ev->rootx;
+        gripy = top + winh - ev->rooty;
+        newcol = col;
+        newrow = row;
+    } else
+        grip_move(ev->rootx, ev->rooty);        /* movement may not have been sent yet */
+    outline();
+    sizing = down;
+    GrSelectEvents(grip, down ? GRIP_EVENTS | GR_EVENT_MASK_MOUSE_POSITION : GRIP_EVENTS);
+    if (!down && (newcol != col || newrow != row)) {
+        set_size(newcol, newrow);
+        GrResizeWindow(w1, winw, winh);
+    }
 }
 
 void
@@ -820,7 +1002,7 @@ esc1(unsigned char c)
 void
 pos_xaxis(int c)
 {
-    curx = c & colmask;
+    curx = c;
     if (curx >= col)
         curx = col - 1;
     else if (curx < 0)
@@ -830,7 +1012,7 @@ pos_xaxis(int c)
 void
 pos_yaxis(int c)
 {
-    cury = c & rowmask;
+    cury = c;
     if (cury >= scrollbottom)
         cury = scrollbottom - 1;
     else if (cury < scrolltop)
@@ -927,8 +1109,7 @@ esc100(unsigned char c)
     char    buf[32];
     //leave escstate = 10 till done.This states gets this function called.
     static int escvalue1, escvalue2, escvalue3;
-    static char valuebuffer[3];
-    valuebuffer[2] = '\0';
+    static char valuebuffer[4];         /* up to 3 digits */
 
     if (c == '?')
         return;
@@ -936,10 +1117,10 @@ esc100(unsigned char c)
     if (nobracket == 1) {
     } else if (roundbracket == 1) {         // just remove ESC(B for set US ASCII
     } else if ((c > 0x2F) && (c < ':')) {   //is it a number ?
-        if (valuebuffer[0] != '\0') {
-            valuebuffer[1] = c;
-        } else {
-            valuebuffer[0] = c;
+        y = strlen(valuebuffer);
+        if (y < 3) {
+            valuebuffer[y] = c;
+            valuebuffer[y + 1] = '\0';
         }
         return;
     } else if (c == ';') {
@@ -947,13 +1128,11 @@ esc100(unsigned char c)
             escvalue1 = atoi(valuebuffer);
             semicolonflag++;
             valuebuffer[0] = '\0';
-            valuebuffer[1] = '\0';
             return;
         } else if (semicolonflag == 1) {
             escvalue2 = atoi(valuebuffer);
             semicolonflag++;
             valuebuffer[0] = '\0';
-            valuebuffer[1] = '\0';
             return;
         }
     } else if (((c > '@') && (c < '[')) ||
@@ -970,7 +1149,6 @@ esc100(unsigned char c)
         }
         escstate = 0;
         valuebuffer[0] = '\0';
-        valuebuffer[1] = '\0';
     } else
         return;
     // letter received, now interpret the ESC sequence
@@ -1261,6 +1439,8 @@ esc100(unsigned char c)
         break;
 
     case 'r':                  /* set scrolling region */
+        if (escvalue2 > row)            /* program doesn't know a new size yet */
+            escvalue2 = row;
         if ((escvalue1 > -1) && (escvalue2 <= (winh - 1))) {
             scrolltop = escvalue1;
             scrollbottom = escvalue2;
@@ -1473,6 +1653,16 @@ position(int x, int y)
     return y / fonh * col + (x > col ? col : x);
 }
 
+/* move the end of the selection */
+static void
+select_to(int x, int y)
+{
+    int     end = position(x, y);
+
+    invert(selend, end);
+    selend = end;
+}
+
 /* copy the selected text */
 static void
 copy(void)
@@ -1523,7 +1713,7 @@ paste(void)
 
     fd = open(CLIPFILE, O_RDONLY);
     if (fd >= 0) {
-        cliplen = read(fd, clip, sizeof(clip));
+        cliplen = read(fd, clip, clipsize);
         if (cliplen < 0)
             cliplen = 0;
         close(fd);
@@ -1557,6 +1747,7 @@ button(GR_EVENT_BUTTON *ev, int down)
             selstart = selend = position(ev->x, ev->y);
             selecting = selected = 1;
         } else if (selecting) {
+            select_to(ev->x, ev->y);            /* movement may not have been sent yet */
             selecting = 0;
             if (selstart != selend)
                 copy();
@@ -1623,15 +1814,18 @@ term(void)
 
         case GR_EVENT_TYPE_BUTTON_DOWN:
         case GR_EVENT_TYPE_BUTTON_UP:
-            button(&wevent.button, wevent.type == GR_EVENT_TYPE_BUTTON_DOWN);
+            if (wevent.button.wid == grip)
+                grip_button(&wevent.button, wevent.type == GR_EVENT_TYPE_BUTTON_DOWN);
+            else
+                button(&wevent.button, wevent.type == GR_EVENT_TYPE_BUTTON_DOWN);
             break;
 
         case GR_EVENT_TYPE_MOUSE_POSITION:
-            if (selecting) {
-                l = position(wevent.mouse.x, wevent.mouse.y);
-                invert(selend, (int)l);
-                selend = l;
-            }
+            if (wevent.mouse.wid == grip) {
+                if (sizing)
+                    grip_move(wevent.mouse.rootx, wevent.mouse.rooty);
+            } else if (selecting)
+                select_to(wevent.mouse.x, wevent.mouse.y);
             break;
 
         case GR_EVENT_TYPE_FOCUS_IN:
@@ -1650,8 +1844,11 @@ term(void)
             if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                 hide_cursor();
             else if (wevent.update.utype == GR_UPDATE_MAP ||
-                     wevent.update.utype == GR_UPDATE_MOVE)
+                     wevent.update.utype == GR_UPDATE_MOVE ||
+                     wevent.update.utype == GR_UPDATE_SIZE) {
+                check_size();
                 check_offscreen();
+            }
             break;
 
         case GR_EVENT_TYPE_EXPOSURE:
@@ -1665,6 +1862,8 @@ term(void)
         case GR_EVENT_TYPE_FDINPUT:
             if (!gotexpose)
                 break;          /* wait until mapped before reading */
+            if (sizing)
+                outline();      /* may be on the text */
             hide_cursor();
             hide_selection();
             if ((in = read(termfd, buf, sizeof(buf))) > 0) {
@@ -1678,6 +1877,8 @@ term(void)
                 selected = 1;
                 invert(selstart, selend);
             }
+            if (sizing)
+                outline();
             break;
         case GR_EVENT_TYPE_NONE:
         case GR_EVENT_TYPE_TIMEOUT:
@@ -2168,10 +2369,15 @@ main(int argc, char **argv)
     /* boldFont = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL); */
     GrGetFontInfo(regFont, &fi);
     /* fit on small screens, leaving room for border and title*/
-    if (col > (si.cols - 4) / fi.maxwidth)
-        col = (si.cols - 4) / fi.maxwidth;
-    if (row > (si.rows - 30) / fi.height)
-        row = (si.rows - 30) / fi.height;
+    if (alloc_cells() < 0) {
+        GrError("nxterm: out of memory\n");
+        GrClose();
+        exit(1);
+    }
+    if (col > maxcol)
+        col = maxcol;
+    if (row > maxrow)
+        row = maxrow;
     scrollbottom = row;
     winw = col * fi.maxwidth;
     winh = row * fi.height;
@@ -2179,6 +2385,9 @@ main(int argc, char **argv)
                        winw, winh, stdbackground);
 
     GrSelectEvents(w1, EVENTS);
+    grip = GrNewInputWindow(w1, winw - GRIP, winh - GRIP, GRIP, GRIP);
+    GrSelectEvents(grip, GRIP_EVENTS);
+    GrMapWindow(grip);
     GrMapWindow(w1);
 
     gc1 = GrNewGC();
@@ -2206,6 +2415,25 @@ main(int argc, char **argv)
 
     c1 = GrNewCursor(7, 7, 3, 3, stdforeground, stdbackground, bitmap1fg, bitmap1bg);
     GrSetWindowCursor(w1, c1);
+
+    bitmap1fg[0] = MASK7(X, X, X, _, _, _, _);
+    bitmap1fg[1] = MASK7(X, X, _, _, _, _, _);
+    bitmap1fg[2] = MASK7(X, _, X, _, _, _, _);
+    bitmap1fg[3] = MASK7(_, _, _, X, _, _, _);
+    bitmap1fg[4] = MASK7(_, _, _, _, X, _, X);
+    bitmap1fg[5] = MASK7(_, _, _, _, _, X, X);
+    bitmap1fg[6] = MASK7(_, _, _, _, X, X, X);
+
+    bitmap1bg[0] = MASK7(X, X, X, X, _, _, _);
+    bitmap1bg[1] = MASK7(X, X, X, X, _, _, _);
+    bitmap1bg[2] = MASK7(X, X, X, X, _, _, _);
+    bitmap1bg[3] = MASK7(X, X, X, X, X, X, X);
+    bitmap1bg[4] = MASK7(_, _, _, X, X, X, X);
+    bitmap1bg[5] = MASK7(_, _, _, X, X, X, X);
+    bitmap1bg[6] = MASK7(_, _, _, X, X, X, X);
+
+    c1 = GrNewCursor(7, 7, 3, 3, stdforeground, stdbackground, bitmap1fg, bitmap1bg);
+    GrSetWindowCursor(grip, c1);
     set_foreground(stdforeground);
     set_background(stdbackground);
     init_cells();
@@ -2255,6 +2483,7 @@ main(int argc, char **argv)
         GrClose();
         exit(1);
     }
+    send_size();
     mysignal(SIGTERM, sigquit);
     mysignal(SIGHUP, sigquit);
     mysignal(SIGQUIT, sigquit);

@@ -82,7 +82,7 @@ $(BIN)tmterm: tmterm.o tmt.o mb.o $(NXLIB)
 	$(LD) $(LDFLAGS) -maout-heap=0x6000 -o $@ $^ $(LDLIBS)
 
 $(BIN)nxterm: nxterm.o $(NXLIB)
-	$(LD) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+	$(LD) $(LDFLAGS) -maout-heap=0x2C00 -o $@ $^ $(LDLIBS)
 
 $(BIN)nxworld: nxworld.o $(NXLIB)
 	$(LD) $(LDFLAGS) -o $@ $^ $(LDLIBS)
