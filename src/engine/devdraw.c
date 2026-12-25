@@ -516,6 +516,26 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
 		return;
 	}
 
+#if !DYNAMICREGIONS
+	/* Fill the visible parts, as they don't overlap*/
+	if (clipcount > 0) {
+		MWCLIPRECT *rp = cliprects;
+		int n;
+
+		GdCheckCursor(psd, x1, y1, x2, y2);
+		for (n = clipcount; n > 0; n--, rp++) {
+			MWCOORD l = MWMAX(x1, rp->x);
+			MWCOORD t = MWMAX(y1, rp->y);
+			MWCOORD r = MWMIN(x2, rp->x + rp->width - 1);
+			MWCOORD b = MWMIN(y2, rp->y + rp->height - 1);
+
+			if (l <= r && t <= b)
+				psd->FillRect(psd, l, t, r, b, gr_foreground);
+		}
+		GdFixCursor(psd);
+		return;
+	}
+#endif
 
 	/* Quickly save off the dash settings to avoid problems with drawrow */
 	GdSetDash(&dm, &dc);

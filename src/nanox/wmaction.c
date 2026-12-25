@@ -13,6 +13,55 @@
 static void set_resize_cursor(int wid);
 
 /*
+ * Outline of a window that is moved or resized, drawn over all windows.
+ * Clients wait while it is on the screen, see GsHandleWMEvents.
+ */
+static GR_RECT outline;
+static GR_BOOL outline_on;
+
+static void
+invert_outline(void)
+{
+#if NANOWM
+	GsInvertRect(outline.x, outline.y, outline.width, outline.height);
+#else
+	GR_GC_ID gc = GrNewGC();
+
+	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
+	GrRect(GR_ROOT_WINDOW_ID, gc, outline.x, outline.y, outline.width, outline.height);
+	GrDestroyGC(gc);
+#endif
+}
+
+static void
+set_outline(GR_COORD x, GR_COORD y, GR_SIZE width, GR_SIZE height)
+{
+	if (outline_on)
+		invert_outline();
+	outline.x = x;
+	outline.y = y;
+	outline.width = width;
+	outline.height = height;
+	outline_on = GR_TRUE;
+	invert_outline();
+}
+
+void
+wm_clear_outline(void)
+{
+	if (outline_on)
+		invert_outline();
+	outline_on = GR_FALSE;
+}
+
+/* return TRUE while a window is moved or resized*/
+GR_BOOL
+wm_dragging(void)
+{
+	return outline_on;
+}
+
+/*
  * This function performs a depth first search on window 
  * and finds if any of its children has focus. 
  * i.e. wid equal to ref 
@@ -179,8 +228,6 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
 	  pos->yoff += info.height;
 
 	  /* no outline until the mouse moves, as the frame may be painted for the focus */
-	  pos->width = 0;
-	  pos->height = 0;
       pos->xorig = event->x;
       pos->yorig = event->y;
 
@@ -239,8 +286,6 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
 	/* no outline until the mouse moves, as the frame may be painted for the focus */
 	pos->xorig = info.x;
 	pos->yorig = info.y;
-	pos->width = 0;
-	pos->height = 0;
 #endif	
 	window->active = GR_TRUE;
 }
@@ -295,13 +340,9 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
 	if(window->active) {
 #if OUTLINE_MOVE
 	  struct pos_size * pos = (struct pos_size *)window->data;
-	  GR_GC_ID gc = GrNewGC();
 
-	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  if (pos->width)
-	    GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
+	  wm_clear_outline();
 	  GrMoveWindow(window->wid, pos->xorig, pos->yorig);
-	  GrDestroyGC(gc);
 #endif
 	  free(window->data);
 	  window->active = GR_FALSE;
@@ -310,15 +351,11 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
 	
 	if(window->sizing) {
 	  struct pos_size * pos = (struct pos_size *)window->data;
-	  GR_GC_ID gc = GrNewGC();
 	  GR_WINDOW_INFO info;
 	  GR_SIZE w, h;
 
 	  GrGetWindowInfo(window->wid, &info);
-	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  if (pos->width)
-	    GrRect(GR_ROOT_WINDOW_ID, gc, info.x, info.y, pos->width, pos->height);
-	  GrDestroyGC(gc);
+	  wm_clear_outline();
 
 	  w = info.width + (event->x - pos->xorig);
 	  h = info.height + (event->y - pos->yorig);
@@ -338,7 +375,6 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
 void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
 {
 	struct pos_size *pos;
-	GR_GC_ID gc;
 	GR_RECT r;
 	GR_WINDOW_INFO info;
 
@@ -347,22 +383,7 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
 	GrGetWindowInfo(window->wid, &info);
 
 	if(window->sizing) {
-	  struct pos_size * pos = (struct pos_size*)window->data;
-
-	  /* erase old rectangle */
-	  gc = GrNewGC();
-	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  if (pos->width)
-	    GrRect(GR_ROOT_WINDOW_ID, gc, info.x, info.y, pos->width, pos->height);
-
-	  /* draw new one */
-	  GrRect(GR_ROOT_WINDOW_ID,gc,info.x, info.y, event->rootx - info.x, event->rooty - info.y);
-	  GrDestroyGC(gc);
-
-	  /* save this new rectangle's width, height */
-	  /* I know, this shouldn't be stored in x/y, but... */
-	  pos->width = event->rootx - info.x;
-	  pos->height = event->rooty - info.y;
+	  set_outline(info.x, info.y, event->rootx - info.x, event->rooty - info.y);
 	  return;
 	}
 
@@ -383,19 +404,9 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
 
 	pos = (struct pos_size *)window->data;
 #if OUTLINE_MOVE
-	gc = GrNewGC();
-	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	if (pos->width)
-		GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
-	pos->width = info.width;
-	pos->height = info.height;
-	GrRect(GR_ROOT_WINDOW_ID,gc,event->rootx - pos->xoff, event->rooty - pos->yoff,
-	       pos->width, pos->height);
-
 	pos->xorig = event->rootx - pos->xoff;
 	pos->yorig = event->rooty - pos->yoff;
-	
-	GrDestroyGC(gc);
+	set_outline(pos->xorig, pos->yorig, info.width, info.height);
 #else	
 	GrMoveWindow(window->wid, event->rootx - pos->xoff, event->rooty - pos->yoff);
 #endif

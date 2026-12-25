@@ -1005,6 +1005,9 @@ GR_CURSOR_ID GrSetCursor(GR_WINDOW_ID wid, GR_SIZE width, GR_SIZE height,
 /* library window manager public routines*/
 void wm_init(void);
 int wm_handle_event(GR_EVENT *event);
+int wm_wants_event(GR_EVENT *event);
+GR_BOOL wm_dragging(void);
+void GsInvertRect(GR_COORD x, GR_COORD y, GR_SIZE width, GR_SIZE height);
 
 #ifdef __cplusplus
 }

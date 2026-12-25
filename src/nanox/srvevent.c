@@ -951,6 +951,39 @@ GsFreePositionEvent(GR_CLIENT *client, GR_WINDOW_ID wid, GR_WINDOW_ID subwid)
 	EVENT_UNLOCK(&eventMutex);
 }
 
+#if NANOWM && !NONETWORK
+/*
+ * Let the window manager handle its next event in the client's queue, even
+ * when the client is busy and doesn't ask for events.  Returns TRUE if there was one.
+ */
+GR_BOOL
+GsHandleWMEvent(GR_CLIENT *client)
+{
+	GR_EVENT_LIST	*elp;
+	GR_EVENT_LIST	*prevelp = NULL;
+	GR_EVENT	event;
+
+	for (elp = client->eventhead; elp; prevelp = elp, elp = elp->next) {
+		if (!wm_wants_event(&elp->event))
+			continue;
+
+		event = elp->event;
+		if (prevelp)
+			prevelp->next = elp->next;
+		else
+			client->eventhead = elp->next;
+		if (client->eventtail == elp)
+			client->eventtail = prevelp;
+		elp->next = eventfree;
+		eventfree = elp;
+
+		wm_handle_event(&event);
+		return TRUE;
+	}
+	return FALSE;
+}
+#endif
+
 /*
  * Deliver a "selection owner changed" event to all windows which have
  * selected for it. We deliver this event to all clients which have selected

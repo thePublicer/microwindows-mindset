@@ -1382,7 +1382,8 @@ GsCheckMouseWindow(void)
 		oldwp = mousewp;
 
 	newwp = GsFindVisibleWindow(cursorx, cursory);
-	if (oldwp != newwp) {
+	/* once for each window when the mouse is grabbed*/
+	if (oldwp != newwp && !(grabbuttonwp && mousewp == newwp)) {
 		GsDeliverGeneralEvent(oldwp, GR_EVENT_TYPE_MOUSE_EXIT, NULL);
 		GsDeliverGeneralEvent(newwp, GR_EVENT_TYPE_MOUSE_ENTER, NULL);
 	}

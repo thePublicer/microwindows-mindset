@@ -67,8 +67,13 @@ static void drawpixel(PSD p, MWCOORD x, MWCOORD y, MWPIXELVAL c)
 /* raster modes work on each bit, so on whole bytes too. Only the bits in mask change */
 static void putbyte(FARADDR a, unsigned char value, unsigned char mask)
 {
-    unsigned char old = *a;
+    unsigned char old;
 
+    if (gr_mode == MWROP_XOR) {                 /* outlines of windows */
+        *a ^= value & mask;
+        return;
+    }
+    old = *a;
     if (gr_mode != MWROP_COPY)
         value = applyOpR(gr_mode, value, old);
     *a = (old & ~mask) | (value & mask);
@@ -90,7 +95,10 @@ static void hline(PSD p, MWCOORD x, MWCOORD end, MWCOORD y, MWPIXELVAL c)
         return;
     }
     putbyte(a++, cc, first);
-    if (gr_mode == MWROP_COPY)
+    if (gr_mode == MWROP_XOR && (p->flags & PSF_SCREEN)) {
+        mindset_xor((unsigned)y * p->pitch + (x >> xshift) + 1, n - 1, 1, cc);
+        a += n - 1;
+    } else if (gr_mode == MWROP_COPY)
         while (--n) *a++ = cc;
     else
         while (--n) putbyte(a++, cc, 0xFF);
@@ -101,6 +109,10 @@ static void vline(PSD p, MWCOORD x, MWCOORD y, MWCOORD end, MWPIXELVAL c)
     FARADDR a = pixeladdr(p,x,y);
     unsigned char cc = solid(c), mask = pmask << pixelshift(x);
 
+    if (gr_mode == MWROP_XOR && (p->flags & PSF_SCREEN)) {
+        mindset_xor((unsigned)y * p->pitch + (x >> xshift), end - y + 1, p->pitch, cc & mask);
+        return;
+    }
     for (; y <= end; y++, a += p->pitch)
         putbyte(a, cc, mask);
 }

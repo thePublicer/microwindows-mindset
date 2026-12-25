@@ -50,7 +50,9 @@ static MWCOORD	cursavx2;
 static MWCOORD	cursavy2;
 static MWPIXELVALHW curfg;		/* foreground color of cursor */
 static MWPIXELVALHW curbg;		/* background color of cursor */
+#if !SCREEN_MINDSET
 static MWPIXELVALHW cursavbits[MWMAX_CURSOR_SIZE * MWMAX_CURSOR_SIZE];
+#endif
 static MWIMAGEBITS cursormask[MWMAX_CURSOR_BUFLEN];
 static MWIMAGEBITS cursorcolor[MWMAX_CURSOR_BUFLEN];
 
@@ -64,6 +66,9 @@ static int filter_relrotate(int, int *xpos, int *ypos, int x, int y);
 static int filter_absrotate(int, int *xpos, int *ypos);
 #endif
 void vga_drawcursor(int x, int y, int height, unsigned short *mask);
+#if SCREEN_MINDSET
+#include "../drivers/gcp_mindset.h"
+#endif
 
 /* Ascii cursor definition helper macros */
 #define _       ((unsigned) 0)          /* off bits */
@@ -570,7 +575,7 @@ GdSetCursor(PMWCURSOR pcursor)
 int
 GdShowCursor(PSD psd)
 {
-#if !USE_VGA_XOR_CURSOR
+#if !USE_VGA_XOR_CURSOR && !SCREEN_MINDSET
 	MWCOORD 		x;
 	MWCOORD 		y;
 	MWPIXELVALHW *	saveptr;
@@ -592,6 +597,9 @@ GdShowCursor(PSD psd)
 	cursavy2 = curmaxy;
 #if USE_VGA_XOR_CURSOR
 	vga_drawcursor(curminx, curminy, curmaxy - curminy + 1, cursormask);
+#elif SCREEN_MINDSET
+	mindset_showcursor(psd, curminx, curminy, curmaxx - curminx + 1, curmaxy - curminy + 1,
+		cursorcolor, cursormask, curfg, curbg);
 #else
 	oldmode = gr_mode;
 	gr_mode = MWROP_COPY;
@@ -642,7 +650,7 @@ GdShowCursor(PSD psd)
 int
 GdHideCursor(PSD psd)
 {
-#if !USE_VGA_XOR_CURSOR
+#if !USE_VGA_XOR_CURSOR && !SCREEN_MINDSET
 	MWPIXELVALHW *	saveptr;
 	MWCOORD 		x, y;
 	int 		oldmode;
@@ -655,6 +663,8 @@ GdHideCursor(PSD psd)
 		return prevcursor;
 #if USE_VGA_XOR_CURSOR
 	vga_drawcursor(cursavx, cursavy, cursavy2 - cursavy + 1, cursormask);
+#elif SCREEN_MINDSET
+	mindset_hidecursor();
 #else
 	oldmode = gr_mode;
 	gr_mode = MWROP_COPY;

@@ -43,6 +43,33 @@ void wm_init(void)
 #endif
 }
 
+/* return 1 if event is only for the window manager: for the frame of a window, or its new size*/
+int wm_wants_event(GR_EVENT *event)
+{
+	win *window;
+
+	switch(event->type) {
+	case GR_EVENT_TYPE_EXPOSURE:
+	case GR_EVENT_TYPE_MOUSE_POSITION:
+	case GR_EVENT_TYPE_BUTTON_DOWN:
+	case GR_EVENT_TYPE_BUTTON_UP:
+	case GR_EVENT_TYPE_MOUSE_ENTER:
+	case GR_EVENT_TYPE_MOUSE_EXIT:
+		window = wm_find_window(event->general.wid);
+		break;
+	case GR_EVENT_TYPE_CHLD_UPDATE:
+		if (event->update.utype != GR_UPDATE_SIZE)
+			return 0;
+		window = wm_find_window(event->update.subwid);
+		if (window && window->type == WINDOW_TYPE_CLIENT)
+			window = wm_find_window(window->pid);
+		break;
+	default:
+		return 0;
+	}
+	return window && window->type == WINDOW_TYPE_CONTAINER;
+}
+
 /* return 1 if event was handled by window manager and should be changed to no event*/
 int wm_handle_event(GR_EVENT *event)
 {

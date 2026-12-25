@@ -47,6 +47,7 @@ extern	int		current_fd;
 static char inbuf[128];			/* the kernel's socket buffer is no larger*/
 static int inpos;
 static int incount;			/* bytes left at inpos*/
+static GR_BOOL refilled;		/* more was read since the mouse was checked*/
 #endif
 
 static int GsWriteType(int,short);
@@ -535,8 +536,13 @@ GrGetNextEventWrapperFinish(int fd)
 	GR_EVENT_CLIENT_DATA *cde;
 
 	/* get the event and pass it to client*/
-	/* this will never be GR_EVENT_TYPE_NONE*/
 	GrCheckNextEvent(&evt);
+#if NANOWM
+	/* handled by the window manager, the client goes on waiting*/
+	if (evt.type == GR_EVENT_TYPE_NONE)
+		return;
+#endif
+	curclient->waiting_for_event = FALSE;
 
 	GsWriteType(fd,GrNumGetNextEvent);
 	GsWrite(fd, &evt, sizeof(evt));
@@ -2211,6 +2217,7 @@ GsRead(int fd, void *buf, int c)
 #if ELKS
 		if (incount == 0 && c - n < sizeof(inbuf)) {
 			inpos = 0;
+			refilled = GR_TRUE;
 			e = incount = read(fd, inbuf, sizeof(inbuf));
 			if (incount < 0)
 				incount = 0;
@@ -2309,7 +2316,13 @@ again:
 		EPRINTF("nano-X: GsHandleClient bad function\n");
 	}
 #if ELKS
-	if (incount)
+	if (incount) {
+		/* a busy client could go on like this for long*/
+		if (refilled) {
+			refilled = GR_FALSE;
+			GsPollMouse();
+		}
 		goto again;
+	}
 #endif
 }

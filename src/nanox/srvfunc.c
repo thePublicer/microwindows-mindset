@@ -2660,6 +2660,29 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
 	SERVER_UNLOCK();
 }
 
+#if NANOWM
+/*
+ * Invert the outline of a rectangle over all windows, for the window manager.
+ * Without a graphics context, as this is done for each movement of the mouse.
+ */
+void
+GsInvertRect(GR_COORD x, GR_COORD y, GR_SIZE width, GR_SIZE height)
+{
+	uint32_t	mask = 0;
+	int		count = 0;
+
+	GsSetClipWindow(rootwp, NULL, GR_MODE_EXCLUDECHILDREN);
+	GdSetMode(GR_MODE_XOR);
+	GdSetForegroundColor(rootwp->psd, WHITE);
+	GdSetDash(&mask, &count);
+	GdRect(rootwp->psd, x, y, width, height);
+
+	/* the next drawing sets up its own*/
+	clipwp = NULL;
+	curgcp = NULL;
+}
+#endif
+
 /*
  * Fill a rectangle in the specified drawable using the specified
  * graphics context.

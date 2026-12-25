@@ -362,6 +362,62 @@ GsPumpEvents(void)
 #endif
 
 #define MOUSE_IDLE	100		/* timeouts until the mouse is polled less often*/
+#if CONFIG_ARCH_PC98 || SCREEN_MINDSET
+static int	mouseidle;		/* timeouts since the mouse was used*/
+#endif
+
+#if !NONETWORK
+#if NANOWM
+/*
+ * Let the window manager handle the mouse in the frames of windows, and paint and resize
+ * them, also for clients that are busy.  Clients wait until a window that is moved or
+ * resized is let go, as they would draw over its outline.  Returns TRUE if there was
+ * something to handle.
+ */
+static GR_BOOL
+GsHandleWMEvents(void)
+{
+	GR_CLIENT	*client = curclient;	/* one of its requests may be next*/
+	GR_BOOL		handled = FALSE;
+
+	for (;;) {
+		for (curclient = root_client; curclient; curclient = curclient->next)
+			while (GsHandleWMEvent(curclient))
+				handled = TRUE;
+		if (!wm_dragging())
+			break;
+		if (!GsCheckMouseEvent())
+			GdDelay(10);
+	}
+	curclient = client;
+	return handled;
+}
+#endif
+
+/* check the mouse now and then between the requests of a busy client*/
+void
+GsPollMouse(void)
+{
+#if CONFIG_ARCH_PC98 || SCREEN_MINDSET
+	static unsigned int last;
+	unsigned int	now;
+	struct timeval	t;
+
+	gettimeofday(&t, NULL);
+	now = (unsigned int)t.tv_sec * 50 + (unsigned int)(t.tv_usec / 20000);
+	if (now - last < (mouseidle >= MOUSE_IDLE ? 8 : 2))
+		return;
+	last = now;
+	if (GsCheckMouseEvent())
+		mouseidle = 0;
+	else if (mouseidle < MOUSE_IDLE)
+		mouseidle++;
+#if NANOWM
+	GsHandleWMEvents();
+#endif
+#endif
+}
+#endif
 
 void
 GsSelect(GR_TIMEOUT timeout)
@@ -374,14 +430,14 @@ GsSelect(GR_TIMEOUT timeout)
 	static int updatecount;
 
 #if CONFIG_ARCH_PC98 || SCREEN_MINDSET		/* mouse must be polled*/
-	static int mouseidle;		/* timeouts since the mouse was used*/
-
 	if (GsCheckMouseEvent())
 	{
+		/* go on to the clients, or they would wait as long as the mouse moves*/
 		mouseidle = 0;
-		return;
+		timeout = GR_TIMEOUT_POLL;
 	}
 #if CONFIG_ARCH_PC98
+	else
 	if (mousedev.Poll())
 	{
 		mouseidle = 0;
@@ -448,12 +504,15 @@ GsSelect(GR_TIMEOUT timeout)
 	/* handle client socket connections*/
 	FD_SET(un_sock, &rfds);
 	if (un_sock > setsize) setsize = un_sock;
+#if NANOWM
+	if (GsHandleWMEvents())
+		timeout = GR_TIMEOUT_POLL;
+#endif
 	curclient = root_client;
 	while(curclient)
 	{
 		if(curclient->waiting_for_event && curclient->eventhead)
 		{
-			curclient->waiting_for_event = FALSE;
 			GrGetNextEventWrapperFinish(curclient->id);
 			return;
 		}

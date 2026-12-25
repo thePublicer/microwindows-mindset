@@ -452,6 +452,8 @@ void		GsSetPortraitMode(int mode);
 void		GsSetPortraitModeFromXY(GR_COORD rootx, GR_COORD rooty);
 void		GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags);
 void		GsHandleMouseStatus(GR_COORD newx, GR_COORD newy, int newbuttons);
+GR_BOOL		GsHandleWMEvent(GR_CLIENT *client);
+void		GsPollMouse(void);
 void		GsFreePositionEvent(GR_CLIENT *client, GR_WINDOW_ID wid, GR_WINDOW_ID subwid);
 void		GsDeliverButtonEvent(GR_EVENT_TYPE type, int buttons, int changebuttons, int modifiers);
 void		GsDeliverMotionEvent(GR_EVENT_TYPE type, int buttons, MWKEYMOD modifiers);

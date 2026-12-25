@@ -55,7 +55,7 @@ endif
 ifeq ($(CONFIG_HW_MINDSET), y)
 CFLAGS += -DUSE_SMALL_CURSOR=1 -DSCREEN_MINDSET=1
 DRIVERS += drivers/scr_mindset.o drivers/tandy4.o drivers/mindset12.o drivers/gcp_mindset.o
-DRIVERS += drivers/glyph_mindset.o fonts/compiled/mindset4x8.o
+DRIVERS += drivers/glyph_mindset.o drivers/cursor_mindset.o fonts/compiled/mindset4x8.o
 DRIVERS += drivers/mou_mindset.o drivers/kbd_tty.o
 endif
 

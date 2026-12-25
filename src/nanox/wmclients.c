@@ -379,15 +379,12 @@ void wm_client_window_unmap(win *window)
 		return;
 	}
 
+	if(pwin->sizing)
+	  wm_clear_outline();
 	if(pwin->active) {
 	  struct pos_size * pos = (struct pos_size *)pwin->data;
 #if OUTLINE_MOVE
-	  GR_GC_ID gc;	  
-	  gc = GrNewGC();
-	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  if (pos->width)
-	    GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
-	  GrDestroyGC(gc);
+	  wm_clear_outline();
 #endif
 	  free(pos);
 	  pwin->active = GR_FALSE;
@@ -452,15 +449,12 @@ void wm_client_window_destroy(win *window)
 		return;
 	}
 
+	if(pwin->sizing)
+	  wm_clear_outline();
 	if(pwin->active) {
 	  struct pos_size * pos = (struct pos_size *)pwin->data;
 #if OUTLINE_MOVE
-	  GR_GC_ID gc;	  
-	  gc = GrNewGC();
-	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  if (pos->width)
-	    GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
-	  GrDestroyGC(gc);
+	  wm_clear_outline();
 #endif
 	  free(pos);
 	  pwin->active = GR_FALSE;

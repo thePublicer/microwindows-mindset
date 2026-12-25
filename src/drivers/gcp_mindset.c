@@ -180,6 +180,23 @@ int gcp_blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
         gcp_copy(dx, dy, w, h, s, sx, sy);
     return 1;
 }
+/* invert count bytes of the screen that are step apart, for the outlines of windows */
+void mindset_xor(unsigned int off, int count, int step, unsigned int value)
+{
+    if (count <= 0)
+        return;
+    __asm__ volatile (
+        "push %%es\n\t"
+        "mov %%dx, %%es\n"
+        "1:\n\t"
+        "xorb %%al, %%es:(%%di)\n\t"
+        "add %%bx, %%di\n\t"
+        "loop 1b\n\t"
+        "pop %%es"
+        : "+D"(off), "+c"(count)
+        : "b"(step), "a"(value), "d"(FBSEG)
+        : "cc", "memory");
+}
 /* mode bits of the display controller */
 unsigned int mindset_dispmode(void)
 {

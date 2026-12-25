@@ -97,6 +97,12 @@ static void hline(PSD p, MWCOORD x, MWCOORD end, MWCOORD y, MWPIXELVAL c)
         } else
 #endif
         while (x<end) { *a++ = cc; x+=2; }
+#if SCREEN_MINDSET
+    } else if (gr_mode == MWROP_XOR && (p->flags & PSF_SCREEN)) {
+        unsigned bytes = (unsigned)(end - x + 1) >> 1;
+        mindset_xor(rowoff[y] + (x >> 1), bytes, 1, cc);
+        x += bytes << 1;
+#endif
     } else {
         while (x<end) {
             unsigned char old = *a;
@@ -112,6 +118,12 @@ static void vline(PSD p, MWCOORD x, MWCOORD y, MWCOORD end, MWPIXELVAL c)
     if (p->flags & PSF_SCREEN) {
         if (!rowoff_ready)
             rowoff_init();
+#if SCREEN_MINDSET
+        if (gr_mode == MWROP_XOR) {
+            mindset_xor(rowoff[y] + (x >> 1), end - y + 1, p->pitch, (c & 15) << shift);
+            return;
+        }
+#endif
         while (y<=end) {
             FARADDR a = MK_FP(tandy_screen_segment, rowoff[y] + (x >> 1));
             unsigned char old = *a;
