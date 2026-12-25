@@ -165,15 +165,19 @@ void    rendition(int escvalue);
 
 /*
  * What is in the window, to draw it again after it was covered or outside the screen.
- * Coordinates are in pixels but always of whole characters, as for the Gr functions.
+ * Output only changes this. When all that was read is done, update() scrolls the window
+ * once for all lines and draws what changed.
+ * Coordinates are in pixels but always of whole characters.
  */
 static char     cells[stdrow][stdcol];
 static unsigned char attrs[stdrow][stdcol];     /* color numbers, foreground in high bits */
+static unsigned char changed[stdrow][2];        /* first column to draw, and after the last */
+static int      shift, shifttop, shiftbottom;   /* rows to scroll up, or down if negative */
 static GR_COLOR colors[16];                     /* colors in use, by number */
 static int      ncolors;
 static int      fgnum, bgnum;                   /* current colors */
-static int      redraw;                         /* only the buffer is up to date */
-static int      offbottom, offright;            /* window extends below / right of screen */
+static int      gcfg = -1, gcbg = -1;           /* colors in gc1, -1 if others */
+static int      offbottom;                      /* window extends below the screen */
 
 static int
 color_number(GR_COLOR c)
@@ -185,8 +189,10 @@ color_number(GR_COLOR c)
             return i;
     if (ncolors < 16)
         ncolors++;
-    else
+    else {
         i = 15;
+        gcfg = gcbg = -1;                       /* number has another color now */
+    }
     colors[i] = c;
     return i;
 }
@@ -195,14 +201,37 @@ static void
 set_foreground(GR_COLOR c)
 {
     fgnum = color_number(c);
-    GrSetGCForeground(gc1, c);
 }
 
 static void
 set_background(GR_COLOR c)
 {
     bgnum = color_number(c);
-    GrSetGCBackground(gc1, c);
+}
+
+/* keep the current colors, others may be set for a while to fill */
+static void
+save_colors(void)
+{
+    gi.foreground = colors[fgnum];
+    gi.background = colors[bgnum];
+}
+
+/* columns x to end of a row must be drawn */
+static void
+mark(int y, int x, int end)
+{
+    unsigned char *p = changed[y];
+
+    if (p[0] >= p[1]) {
+        p[0] = x;
+        p[1] = end;
+        return;
+    }
+    if (x < p[0])
+        p[0] = x;
+    if (end > p[1])
+        p[1] = end;
 }
 
 /* fill with the foreground color */
@@ -212,17 +241,18 @@ fill_cells(int x, int y, int w, int h)
     int     cx = x / fonw, cy = y / fonh;
     int     cw = w / fonw, last = (y + h) / fonh;
 
-    if (cx < 0 || cy < 0 || cx >= col || cw <= 0)
+    if (cy < 0)
+        cy = 0;
+    if (cx < 0 || cx >= col || cw <= 0)
         return;
     if (cw > col - cx)
         cw = col - cx;
     if (last > row)
         last = row;
-    if (!redraw)
-        GrFillRect(w1, gc1, x, y, w, h);
     for (; cy < last; cy++) {
         memset(&cells[cy][cx], ' ', cw);
         memset(&attrs[cy][cx], (fgnum << 4) | fgnum, cw);
+        mark(cy, cx, cx + cw);
     }
 }
 
@@ -236,9 +266,11 @@ init_cells(void)
 static void
 clear_cells(void)
 {
-    if (!redraw)
-        GrClearWindow(w1, 0);
+    int     y;
+
     init_cells();
+    for (y = 0; y < row; y++)
+        mark(y, 0, col);
 }
 
 static void
@@ -246,91 +278,123 @@ draw_text(int x, int y, char *str, int n)
 {
     int     cx = x / fonw, cy = y / fonh;
 
-    if (!redraw)
-        GrText(w1, gc1, x, y, str, n, GR_TFTOP);
     if (cx < 0 || cy < 0 || cx >= col || cy >= row)
         return;
     if (n > col - cx)
         n = col - cx;
     memcpy(&cells[cy][cx], str, n);
     memset(&attrs[cy][cx], (fgnum << 4) | bgnum, n);
+    mark(cy, cx, cx + n);
 }
 
-/* copy, to the first position as in GrCopyArea */
 static void
-copy_cells(int x, int y, int w, int h, int sx, int sy)
+set_colors(int fg, int bg)
 {
-    int     cx = x / fonw, cy = y / fonh, cw = w / fonw, ch = h / fonh;
-    int     csx = sx / fonw, csy = sy / fonh;
-    int     i, n;
+    if (fg != gcfg)
+        GrSetGCForeground(gc1, colors[gcfg = fg]);
+    if (bg != gcbg)
+        GrSetGCBackground(gc1, colors[gcbg = bg]);
+}
 
-    if (cx < 0 || cy < 0 || csx < 0 || csy < 0)
-        return;
-    if (cw > col - cx)
-        cw = col - cx;
-    if (cw > col - csx)
-        cw = col - csx;
-    if (ch > row - cy)
-        ch = row - cy;
-    if (ch > row - csy)
-        ch = row - csy;
-    if (cw <= 0 || ch <= 0)
-        return;
+/* draw columns x to end of a row from the buffer, without cursor */
+static void
+draw_row(int y, int x, int end)
+{
+    int     n, len, fg, bg;
 
-    /* what is covered by another window or outside the screen can't be copied */
-    if (!havefocus || (offbottom && cy != csy) || (offright && cx != csx))
-        redraw = 1;
-    if (!redraw)
-        GrCopyArea(w1, gc1, x, y, cw * fonw, ch * fonh, w1, sx, sy, MWROP_COPY);
-    for (i = 0; i < ch; i++) {
-        n = (cy > csy) ? ch - 1 - i : i;
-        memmove(&cells[cy + n][cx], &cells[csy + n][csx], cw);
-        memmove(&attrs[cy + n][cx], &attrs[csy + n][csx], cw);
+    if (y == cury && curx >= x && curx < end)
+        curvis = 0;
+    for (; x < end; x += n) {
+        bg = attrs[y][x] & 15;
+        fg = -1;
+        len = 0;                                /* without spaces at the end */
+        for (n = 0; x + n < end && (attrs[y][x + n] & 15) == bg; n++) {
+            if (cells[y][x + n] == ' ')
+                continue;
+            if (fg >= 0 && attrs[y][x + n] >> 4 != fg)
+                break;
+            fg = attrs[y][x + n] >> 4;
+            len = n + 1;
+        }
+        if (len) {
+            set_colors(fg, bg);
+            GrText(w1, gc1, x * fonw, y * fonh, &cells[y][x], len, GR_TFTOP);
+        }
+        if (len < n) {
+            set_colors(bg, bg);
+            GrFillRect(w1, gc1, (x + len) * fonw, y * fonh, (n - len) * fonw, fonh);
+        }
     }
 }
 
-/* draw rows from the buffer, including the cursor's cell without cursor */
+/* make the window the same as the buffer */
 static void
-draw_rows(int first, int last)
+update(void)
 {
-    int     y, x, n, len, fg, bg;
+    int     y, h = shiftbottom - shifttop;
+    int     from = shifttop, to = shifttop;
 
-    if (cury >= first && cury < last)
-        curvis = 0;
-    for (y = first; y < last; y++)
-        for (x = 0; x < col; x += n) {
-            bg = attrs[y][x] & 15;
-            fg = -1;
-            len = 0;                            /* without spaces at the end */
-            for (n = 0; x + n < col && (attrs[y][x + n] & 15) == bg; n++) {
-                if (cells[y][x + n] == ' ')
-                    continue;
-                if (fg >= 0 && attrs[y][x + n] >> 4 != fg)
-                    break;
-                fg = attrs[y][x + n] >> 4;
-                len = n + 1;
-            }
-            if (len) {
-                GrSetGCForeground(gc1, colors[fg]);
-                GrSetGCBackground(gc1, colors[bg]);
-                GrText(w1, gc1, x * fonw, y * fonh, &cells[y][x], len, GR_TFTOP);
-            }
-            if (len < n) {
-                GrSetGCForeground(gc1, colors[bg]);
-                GrFillRect(w1, gc1, (x + len) * fonw, y * fonh, (n - len) * fonw, fonh);
-            }
+    if (shift) {
+        if (shift > 0) {
+            from += shift;
+            h -= shift;
+        } else {
+            to -= shift;
+            h += shift;
         }
-    GrSetGCForeground(gc1, colors[fgnum]);
-    GrSetGCBackground(gc1, colors[bgnum]);
+        /* what is covered by another window or outside the screen can't be copied */
+        if (!havefocus || offbottom)
+            for (y = shifttop; y < shiftbottom; y++)
+                mark(y, 0, col);
+        else if (h > 0)
+            GrCopyArea(w1, gc1, 0, to * fonh, winw, h * fonh, w1, 0, from * fonh, MWROP_COPY);
+        shift = 0;
+    }
+    for (y = 0; y < row; y++)
+        if (changed[y][0] < changed[y][1]) {
+            draw_row(y, changed[y][0], changed[y][1]);
+            changed[y][0] = changed[y][1] = 0;
+        }
+}
+
+/* move rows top to bottom up by n, or down if n is negative. The rest is left to fill */
+static void
+move_rows(int top, int bottom, int n)
+{
+    int     from, to, h;
+
+    if (top < 0)
+        top = 0;
+    if (bottom > row)
+        bottom = row;
+    h = bottom - top - (n > 0 ? n : -n);
+    if (h <= 0 || n == 0)
+        return;
+    if (shift && (top != shifttop || bottom != shiftbottom || (shift > 0) != (n > 0)))
+        update();
+    shifttop = top;
+    shiftbottom = bottom;
+    shift += n;
+    from = to = top;
+    if (n > 0)
+        from += n;
+    else
+        to -= n;
+    memmove(cells[to], cells[from], h * stdcol);
+    memmove(attrs[to], attrs[from], h * stdcol);
+    memmove(changed[to], changed[from], h * sizeof(changed[0]));
 }
 
 /* draw again what an exposure event asks for */
 static void
 expose(GR_EVENT_EXPOSURE *ev)
 {
-    int     first = ev->y / fonh, last = (ev->y + ev->height + fonh - 1) / fonh;
+    int     y = ev->y / fonh, last = (ev->y + ev->height + fonh - 1) / fonh;
 
-    draw_rows(first < 0 ? 0 : first, last > row ? row : last);
+    if (y < 0)
+        y = 0;
+    for (; y < last && y < row; y++)
+        draw_row(y, 0, col);
 }
 
 /* see if the window extends outside the screen, positions are relative to parents */
@@ -339,15 +403,13 @@ check_offscreen(void)
 {
     GR_WINDOW_INFO info;
     GR_WINDOW_ID wid = w1;
-    int     right = winw, bottom = winh;
+    int     bottom = winh;
 
     while (wid && wid != GR_ROOT_WINDOW_ID) {
         GrGetWindowInfo(wid, &info);
-        right += info.x;
         bottom += info.y;
         wid = info.parent;
     }
-    offright = right > si.cols;
     offbottom = bottom > si.rows;
 }
 
@@ -392,8 +454,8 @@ show_cursor(void)
     GrSetGCMode(gc1, GR_MODE_XOR);
     GrSetGCForeground(gc1, WHITE);
     GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
-    GrSetGCForeground(gc1, gi.foreground);
     GrSetGCMode(gc1, GR_MODE_COPY);
+    gcfg = -1;
 }
 
 void
@@ -418,9 +480,7 @@ void
 vscrollup(int lines)
 {
     hide_cursor();
-    copy_cells(0, scrolltop * fonh, winw,
-               (scrollbottom - (scrolltop - 1) - lines - 1) * fonh, 0,
-               (scrolltop + lines) * fonh);
+    move_rows(scrolltop, scrollbottom, lines);
     set_foreground(gi.background);
     fill_cells(0, (scrollbottom - lines) * fonh, winw, lines * fonh);
     set_foreground(gi.foreground);
@@ -430,9 +490,7 @@ void
 vscrolldown(int lines)
 {
     hide_cursor();
-    //FIXME add for loop
-    copy_cells(0, (scrolltop + lines) * fonh, winw,
-         (scrollbottom - scrolltop - lines) * fonh, 0, scrolltop * fonh);
+    move_rows(scrolltop, scrollbottom, -lines);
     set_foreground(gi.background);
     fill_cells(0, scrolltop * fonh, winw, lines * fonh);
     set_foreground(gi.foreground);
@@ -442,7 +500,7 @@ void
 esc5(unsigned char c)
 {                               /* setting background color */
     set_background(c);
-    GrGetGCInfo(gc1, &gi);
+    save_colors();
     escstate = 0;
 }
 
@@ -450,7 +508,7 @@ void
 esc4(unsigned char c)
 {                               /* setting foreground color */
     set_foreground(c);
-    GrGetGCInfo(gc1, &gi);
+    save_colors();
     escstate = 0;
 }
 
@@ -805,7 +863,7 @@ rendition(int escvalue)
 void
 esc100(unsigned char c)
 {
-    int     y, yy;
+    int     y;
     char    buf[32];
     //leave escstate = 10 till done.This states gets this function called.
     static int escvalue1, escvalue2, escvalue3;
@@ -1016,9 +1074,12 @@ esc100(unsigned char c)
             escvalue1 = 1;
         set_foreground(gi.background);
         //copy remaining chars on line to cursor position
-        copy_cells(curx * fonw, cury * fonh,
-                   (col - curx - escvalue1) * fonw, fonh,
-                   (curx + escvalue1) * fonw, cury * fonh);
+        if (escvalue1 > col - curx)
+            escvalue1 = col - curx;
+        y = col - curx - escvalue1;
+        memmove(&cells[cury][curx], &cells[cury][curx + escvalue1], y);
+        memmove(&attrs[cury][curx], &attrs[cury][curx + escvalue1], y);
+        mark(cury, curx, col);
         //clear space at end of line
         fill_cells((col - escvalue1) * fonw, cury * fonh, (escvalue1) * fonw,
                     fonh);
@@ -1028,13 +1089,9 @@ esc100(unsigned char c)
     case 'L':                  /* insert lines */
         if (escvalue1 == 0)
             escvalue1 = 1;
-        y = cury;
-        yy = stdrow - 1;
         hide_cursor();
         //copy from cursor the number of lines down
-        while (--yy >= y) {
-            copy_cells(0, (yy+escvalue1)*fonh, winw-0, fonh, 0, yy*fonh);
-        }
+        move_rows(cury, row, -escvalue1);
         //clear number of lines starting at cursor position
         set_foreground(gi.background);
         fill_cells(0, cury*fonh, winw, escvalue1*fonh);
@@ -1044,9 +1101,7 @@ esc100(unsigned char c)
     case 'M':                   /* delete lines */
         if (escvalue1 == 0)
             escvalue1 = 1;
-        copy_cells(0, cury * fonh, winw,
-                   (scrollbottom - cury - escvalue1) * fonh, 0,
-                   (cury + escvalue1) * fonh);
+        move_rows(cury, scrollbottom, escvalue1);
 
         //clear number of lines starting from scrollbottom up
         set_foreground(gi.background);
@@ -1132,7 +1187,7 @@ esc100(unsigned char c)
         escvalue1 = 0;
         escvalue2 = 0;
         escvalue3 = 0;
-        GrGetGCInfo(gc1, &gi);
+        save_colors();
         break;
 
     case 's':                  /* save cursor position */
@@ -1156,14 +1211,14 @@ esc100(unsigned char c)
         if (escvalue1 == 7)
             wrap = 1;
         if (escvalue1 == 25)
-            show_cursor();
+            curon = 1;
         break;
 
     case 'l':                  /* disable private modes - e.g. wrap at end of line */
         if (escvalue1 == 7)
             wrap = 0;
         if (escvalue1 == 25)
-            hide_cursor();
+            curon = 0;
         break;
 
     case 'n':                  /* DSR device status report */
@@ -1429,10 +1484,7 @@ term(void)
                     printc(buf[l]);
                 }
                 sflush();
-                if (redraw) {
-                    redraw = 0;
-                    draw_rows(0, row);
-                }
+                update();
             }
             break;
         case GR_EVENT_TYPE_NONE:
@@ -1969,7 +2021,7 @@ main(int argc, char **argv)
     set_background(stdbackground);
     init_cells();
     GrGetWindowInfo(w1, &wi);
-    GrGetGCInfo(gc1, &gi);
+    save_colors();
 
 #if UNIX && !ELKS
     /* set TERM and TERMCAP for vt52 only - default is ANSI or "linux" */
