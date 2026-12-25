@@ -385,7 +385,8 @@ void wm_client_window_unmap(win *window)
 	  GR_GC_ID gc;	  
 	  gc = GrNewGC();
 	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
+	  if (pos->width)
+	    GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
 	  GrDestroyGC(gc);
 #endif
 	  free(pos);
@@ -457,7 +458,8 @@ void wm_client_window_destroy(win *window)
 	  GR_GC_ID gc;	  
 	  gc = GrNewGC();
 	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
+	  if (pos->width)
+	    GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
 	  GrDestroyGC(gc);
 #endif
 	  free(pos);

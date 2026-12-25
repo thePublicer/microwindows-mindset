@@ -445,6 +445,16 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
 		return;
 	}
 
+	/* nothing to draw for an input-only window*/
+	if (!wp->output && !wp->children) {
+		OffsetWindow(wp, offx, offy);
+		GsCheckMouseWindow();
+		GsCheckCursor();
+		DeliverUpdateMoveEventAndChildren(wp);
+		SERVER_UNLOCK();
+		return;
+	}
+
 	/*
 	 * move algorithms not requiring unmap/map
 	 */

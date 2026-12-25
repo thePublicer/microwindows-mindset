@@ -103,7 +103,6 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
 	GR_COORD	cxborder = 0, cyborder = 0;
 	GR_WINDOW_INFO	info;
 	GR_WINDOW_INFO	cinfo;
-	GR_GC_ID        gc;
 	Dprintf("wm_container_buttondown window %d\n", window->wid);
 
 	if(window->active)
@@ -179,14 +178,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
 	  pos->xoff += info.width;
 	  pos->yoff += info.height;
 
-	  gc = GrNewGC();
-	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  GrRect(GR_ROOT_WINDOW_ID,gc,info.x, info.y, info.width, info.height);
-	  GrDestroyGC(gc);
-
-	  /* save this rectangle's width/height so we can erase it later */
-	  pos->width = info.width;
-	  pos->height = info.height;
+	  /* no outline until the mouse moves, as the frame may be painted for the focus */
+	  pos->width = 0;
+	  pos->height = 0;
       pos->xorig = event->x;
       pos->yorig = event->y;
 
@@ -242,15 +236,11 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
 	pos->yoff = event->y;
 
 #if OUTLINE_MOVE
+	/* no outline until the mouse moves, as the frame may be painted for the focus */
 	pos->xorig = info.x;
 	pos->yorig = info.y;
-	pos->width = info.width;
-	pos->height = info.height;
-
-	gc = GrNewGC();
-	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	GrRect(GR_ROOT_WINDOW_ID, gc,info.x, info.y, info.width, info.height);
-	GrDestroyGC(gc);
+	pos->width = 0;
+	pos->height = 0;
 #endif	
 	window->active = GR_TRUE;
 }
@@ -308,7 +298,8 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
 	  GR_GC_ID gc = GrNewGC();
 
 	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
+	  if (pos->width)
+	    GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
 	  GrMoveWindow(window->wid, pos->xorig, pos->yorig);
 	  GrDestroyGC(gc);
 #endif
@@ -325,11 +316,16 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
 
 	  GrGetWindowInfo(window->wid, &info);
 	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  GrRect(GR_ROOT_WINDOW_ID, gc, info.x, info.y, pos->width, pos->height);
+	  if (pos->width)
+	    GrRect(GR_ROOT_WINDOW_ID, gc, info.x, info.y, pos->width, pos->height);
 	  GrDestroyGC(gc);
 
 	  w = info.width + (event->x - pos->xorig);
 	  h = info.height + (event->y - pos->yorig);
+	  if (w < pos->xoff + CXCLOSEBOX)	/* dragged past the left or top side */
+	    w = pos->xoff + CXCLOSEBOX;
+	  if (h < pos->yoff + CYCLOSEBOX)
+	    h = pos->yoff + CYCLOSEBOX;
 	  GrResizeWindow(window->wid, w, h);
 	  GrResizeWindow(window->clientid, w - pos->xoff, h - pos->yoff);
 
@@ -356,7 +352,8 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
 	  /* erase old rectangle */
 	  gc = GrNewGC();
 	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	  GrRect(GR_ROOT_WINDOW_ID, gc, info.x, info.y, pos->width, pos->height);
+	  if (pos->width)
+	    GrRect(GR_ROOT_WINDOW_ID, gc, info.x, info.y, pos->width, pos->height);
 
 	  /* draw new one */
 	  GrRect(GR_ROOT_WINDOW_ID,gc,info.x, info.y, event->rootx - info.x, event->rooty - info.y);
@@ -388,7 +385,10 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
 #if OUTLINE_MOVE
 	gc = GrNewGC();
 	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
-	GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
+	if (pos->width)
+		GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
+	pos->width = info.width;
+	pos->height = info.height;
 	GrRect(GR_ROOT_WINDOW_ID,gc,event->rootx - pos->xoff, event->rooty - pos->yoff,
 	       pos->width, pos->height);
 

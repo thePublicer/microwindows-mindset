@@ -20,7 +20,8 @@ static GR_COUNT	GsSplitClipRect(MWCLIPRECT *srcrect, MWCLIPRECT *destrect,
  * this one are the siblings of each direct ancestor which are higher
  * in priority than those ancestors.  Also, each parent limits the visible
  * area of the window.  The clipping is not done if it is already up to
- * date of if the window is not outputtable.
+ * date of if the window is not outputtable.  With GR_MODE_EXCLUDECHILDREN,
+ * the root window is drawn over all others, for outlines.
  */
 void
 GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags)
@@ -40,8 +41,19 @@ GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags)
 	GR_BOOL		toomany;	/* TRUE if too many clip rects */
 	MWCLIPRECT	cliprects[MAX_CLIPRECTS];	/* clip rectangles */
 
-	if (!wp->realized || !wp->output || (wp == clipwp))
+	if (!wp->realized || !wp->output ||
+	    (wp == clipwp && !(flags & GR_MODE_EXCLUDECHILDREN)))
 		return;
+
+	if (wp == rootwp && (flags & GR_MODE_EXCLUDECHILDREN)) {
+		cliprects[0].x = 0;
+		cliprects[0].y = 0;
+		cliprects[0].width = wp->width;
+		cliprects[0].height = wp->height;
+		GdSetClipRects(wp->psd, 1, cliprects);
+		clipwp = NULL;		/* not for other drawing */
+		return;
+	}
 
 	clipwp = wp;
 
