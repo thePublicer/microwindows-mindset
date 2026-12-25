@@ -235,6 +235,8 @@ static pjpeg_need_bytes_callback_t g_pNeedBytesCallback;
 static void *g_pCallback_data;
 static uint8 gCallbackStatus;
 static uint8 gPlanes;
+static uint8 gShrinkX, gShrinkY;
+static uint8 gSkipCoeffs;     // bits of the index of coefficients that are not needed
 //------------------------------------------------------------------------------
 static void fillInBuf(void)
 {
@@ -1376,7 +1378,7 @@ static void idctCols(uint8* pDst)
       
    int16* pSrc = gCoeffBuf;
    
-   for (i = 0; i < 8; i++)
+   for (i = 8 >> gShrinkX; i > 0; i--)
    {
       if ((pSrc[1*8] | pSrc[2*8] | pSrc[3*8] | pSrc[4*8] | pSrc[5*8] | pSrc[6*8] | pSrc[7*8]) == 0)
       {
@@ -1449,6 +1451,83 @@ static void idctCols(uint8* pDst)
 }
 
 //------------------------------------------------------------------------------
+// For smaller pictures: 1D IDCT to 4, 2 or 1 averages of 2, 4 or 8 pixels.
+// Component u of a block, averaged over 2 pixels, is cos(u*pi/16) times that of an IDCT with 4
+// points. The scale factors in the quantization tables have this already, so the coefficients
+// only need the factors of 4 points. Components 4 to 7 are left out, see gSkipCoeffs.
+static INLINE void idctShort(const int16* pSrc, uint8 step, uint8 shift, int16* pOut)
+{
+   int16 s0 = pSrc[0];
+
+   if (shift == 3)
+      pOut[0] = s0;
+   else
+   {
+      int16 s1 = pSrc[step];
+      int16 s2 = pSrc[step * 2];
+      int16 s3 = pSrc[step * 3];
+
+      if (shift == 2)
+      {
+         int16 x = 0;
+
+         if (s1 | s3)
+            x = imul(s1, 167) - imul(s3, 69);         // (cos(pi/8) +- cos(3*pi/8)) / 2
+         pOut[0] = s0 + x;
+         pOut[1] = s0 - x;
+      }
+      else
+      {
+         int16 x0 = s0, x1 = s0, y0 = 0, y1 = 0;
+
+         if (s2)
+         {
+            s2 = imul(s2, 181);                       // cos(pi/4)
+            x0 += s2;
+            x1 -= s2;
+         }
+         if (s1)
+         {
+            y0 = imul(s1, 237);                       // cos(pi/8)
+            y1 = imul(s1, 98);                        // cos(3*pi/8)
+         }
+         if (s3)
+         {
+            y0 += imul(s3, 98);
+            y1 -= imul(s3, 237);
+         }
+         pOut[0] = x0 + y0;
+         pOut[1] = x1 + y1;
+         pOut[2] = x1 - y1;
+         pOut[3] = x0 - y0;
+      }
+   }
+}
+
+static void idctShortRows(uint8 rows)
+{
+   int16* pSrc = gCoeffBuf;
+   uint8 i;
+
+   for (i = 0; i == 0 || rows; i++, rows >>= 1, pSrc += 8)
+      if ((rows & 1) || !i)
+         idctShort(pSrc, 1, gShrinkX, pSrc);
+}
+
+static void idctShortCols(uint8* pDst)
+{
+   uint8 x, y;
+
+   for (x = 0; x < (8 >> gShrinkX); x++, pDst++)
+   {
+      int16 out[4];
+
+      idctShort(gCoeffBuf + x, 8, gShrinkY, out);
+      for (y = 0; y < (8 >> gShrinkY); y++)
+         pDst[y << 3] = PIXEL(out[y]);
+   }
+}
+//------------------------------------------------------------------------------
 // The 8x8 pixels of a block. Returns 1 if they are all the same.
 static uint8 transformBlock(uint8* pDst, uint8 rows)
 {
@@ -1460,15 +1539,20 @@ static uint8 transformBlock(uint8* pDst, uint8 rows)
       return 1;
    }
 
-   idctRows(rows);
+   if (gShrinkX)
+      idctShortRows(rows);
+   else
+      idctRows(rows);
    if (rows == 1)
    {
       // all rows are the same
-      for (i = 0; i < 8; i++)
+      for (i = 0; i < (8 >> gShrinkX); i++)
          pDst[i] = PIXEL(gCoeffBuf[i]);
-      for (i = 8; i < 64; i += 8)
+      for (i = 8; i < (64 >> gShrinkY); i += 8)
          memcpy(pDst + i, pDst, 8);
    }
+   else if (gShrinkY)
+      idctShortCols(pDst);
    else
       idctCols(pDst);
    memset(gCoeffBuf, 0, sizeof(gCoeffBuf));
@@ -1528,8 +1612,11 @@ static uint8 decodeNextMCU(void)
                static const uint8 bit[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
                uint8 z = ZAG[k];
 
-               gCoeffBuf[z] = ac * pQ[k];
-               rows |= bit[z >> 3];
+               if (!(z & gSkipCoeffs))
+               {
+                  gCoeffBuf[z] = ac * pQ[k];
+                  rows |= bit[z >> 3];
+               }
             }
          }
          else
@@ -1593,6 +1680,13 @@ void pjpeg_set_planes(unsigned char planes)
    gPlanes = planes;
 }
 //------------------------------------------------------------------------------
+void pjpeg_set_shrink(unsigned char x_shift, unsigned char y_shift)
+{
+   gShrinkX = x_shift;
+   gShrinkY = y_shift;
+   gSkipCoeffs = (x_shift == 3 ? 7 : x_shift ? 4 : 0) | (y_shift == 3 ? 7 << 3 : y_shift ? 4 << 3 : 0);
+}
+//------------------------------------------------------------------------------
 unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data)
 {
    uint8 status;
@@ -1606,6 +1700,7 @@ unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo, pjpeg_need_bytes_call
    g_pCallback_data = pCallback_data;
    gCallbackStatus = 0;
    gPlanes = PJPG_LUMA | PJPG_CHROMA;
+   pjpeg_set_shrink(0, 0);
    memset(gCoeffBuf, 0, sizeof(gCoeffBuf));
     
    status = init();

@@ -118,6 +118,11 @@ unsigned char pjpeg_decode_mcu(void);
 #define PJPG_CHROMA 2
 void pjpeg_set_planes(unsigned char planes);
 
+// Makes the picture smaller: a block has 8>>x_shift columns and 8>>y_shift rows, shifts are 0 to 3.
+// Its pixels are averages. They stay at the same offsets, and a row begins every 8 bytes.
+// After pjpeg_decode_init(), which sets 0.
+void pjpeg_set_shrink(unsigned char x_shift, unsigned char y_shift);
+
 #ifdef __cplusplus
 }
 #endif

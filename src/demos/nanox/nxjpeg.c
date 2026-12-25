@@ -13,12 +13,13 @@
  * - Optional 8-level grayscale mode (-g -8) using 8 VGA gray entries
  * - Draws only what has to be redrawn and is on the screen, and decodes no
  *   more of the image than that needs.
+ * - Shrinks images that are larger than the screen, unless -f is given.
  * - Logs to /tmp/nxjpeg.log
  *
  * Input JPEG image must be:
  * - baseline (SOF0), non-progressive, Huffman-coded, 8×8 DCT blocks,
  *   no arithmetic coding, no restart markers
- * - image size should be less than VGA 640×480 to fit to screen in Nano X 
+ * - larger images than the screen are shrunk, but smaller ones are faster
  * - on Linux use:
  *   convert input.png -resize 400x400\> -colorspace RGB -strip \
  *           -sampling-factor 1x1 -define jpeg:dct-method=integer \
@@ -59,6 +60,7 @@
  *   3/12/2025 version 1.0
  *   7/12/2025 version 1.1 added 8 color gray scaled mode
  *   25/12/2025 version 1.2 faster, no separate renderer for -m
+ *   25/12/2025 version 1.3 shrinks images to fit the screen
  */
 
 #include <stdio.h>
@@ -67,6 +69,7 @@
 
 #define MWINCLUDECOLORS
 #include "nano-X.h"
+#include "nanowm.h"
 #include "picojpeg.h"
 #include <arch/io.h>   // for outb()
 #include <unistd.h>
@@ -95,6 +98,9 @@ static int smoothing = 1;
 
 /* Grayscale flag (-g) */
 static int use_gray = 0;
+
+/* Full size flag (-f) */
+static int full_size = 0;
 
 /* 8-gray-level flag (-8) */
 static int use_gray8 = 0;
@@ -395,18 +401,18 @@ static void color_run(const unsigned char *yp, unsigned char *dst, unsigned w,
 }
 
 /*
- * Pixels of one block of 8x8 in color. shift is 1 if two pixels of a row share a sample of
+ * Pixels of one block in color, w x h of them. shift is 1 if two pixels of a row share a sample of
  * chroma, and with half two rows do. flat is for the same color everywhere.
  */
 static void color_block(const unsigned char *yp, const unsigned char *cbp,
                         const unsigned char *crp, int shift, int half,
-                        int flat, unsigned char *dst, unsigned pitch, unsigned w)
+                        int flat, unsigned char *dst, unsigned pitch, unsigned w, unsigned h)
 {
     const unsigned short *red = red_bits;
     const unsigned char *green = green_bits, *blue = blue_bits;
     unsigned lastcb = 256, lastcr = 256;
 
-    for (unsigned y = 0; y < 8; y++) {
+    for (unsigned y = 0; y < h; y++) {
         unsigned x = 0;
 
         while (x < w) {
@@ -440,23 +446,98 @@ static void color_block(const unsigned char *yp, const unsigned char *cbp,
     }
 }
 
+/* ----------------------------------------------------------- */
+/* Size of the picture                                         */
+/* ----------------------------------------------------------- */
+static unsigned image_w, image_h;       /* as drawn */
+
+/* The decoder divides the size by 2, 4 or 8, the shift is for that. The rest is done by leaving
+ * out or repeating columns and rows: these have the decoder's one for each that is drawn. */
+static unsigned char x_shift, y_shift;
+static unsigned short x_from[MAX_WIDTH], y_from[MAX_HEIGHT];
+
+/* Set the tables for one direction, returns the shift */
+static unsigned char make_map(unsigned short *from, unsigned size, unsigned drawn, int shrink)
+{
+    unsigned char shift = 0;
+
+    if (!shrink) {
+        for (unsigned i = 0; i < drawn; i++)
+            from[i] = i;
+        return 0;
+    }
+    /* better repeat every fifth than leave out nearly every second */
+    while (shift < 3 && (unsigned long)(size >> (shift + 1)) * 5 >= (unsigned long)drawn * 4)
+        shift++;
+    for (unsigned i = 0; i < drawn; i++)
+        from[i] = (unsigned long)(2 * i + 1) * size / ((unsigned long)drawn * 2) >> shift;
+    return shift;
+}
+
+/* Find the size for an image of w x h on a screen of cols x rows */
+static void fit_image(unsigned w, unsigned h, unsigned cols, unsigned rows)
+{
+    unsigned max_w = cols - CXFRAME, max_h = rows - CYFRAME - CYCAPTION;
+    int shrink = 0;
+
+    if (max_w > MAX_WIDTH) max_w = MAX_WIDTH;
+    if (max_h > MAX_HEIGHT) max_h = MAX_HEIGHT;
+    image_w = w;
+    image_h = h;
+    if (!full_size && (w > max_w || h > max_h)) {
+        /* The screen is 4:3 and its pixels may not be square: a row is as high as
+         * pixel_h / pixel_w columns are wide. Keep the shape of the image. */
+        unsigned long pixel_w = 4UL * rows, pixel_h = 3UL * cols;
+
+        shrink = 1;
+        image_w = w < max_w ? w : max_w;
+        image_h = (unsigned long)image_w * h / w * pixel_w / pixel_h;
+        if (image_h > max_h) {
+            image_h = max_h;
+            image_w = (unsigned long)max_h * w / h * pixel_h / pixel_w;
+        }
+        if (!image_w) image_w = 1;
+        if (!image_h) image_h = 1;
+    }
+    if (image_w > MAX_WIDTH) image_w = MAX_WIDTH;
+    if (image_h > MAX_HEIGHT) image_h = MAX_HEIGHT;
+    x_shift = make_map(x_from, w, image_w, shrink);
+    y_shift = make_map(y_from, h, image_h, shrink);
+}
+
+/* The first row that is drawn from a MCU-row, or the end of the image. row is one before it. */
+static unsigned first_row(const pjpeg_image_info_t *info, unsigned mcu_row, unsigned row)
+{
+    unsigned y = mcu_row * (info->m_MCUHeight >> y_shift);
+
+    while (row < image_h && y_from[row] < y)
+        row++;
+    return row;
+}
+
 /*
- * Decode one MCU-row ("band") into a band buffer, which gets pixels.
+ * Decode one MCU-row into a band buffer, which gets pixels.
  *
  * info  - PicoJPEG image info
  * width - pixels per row in the buffer, those to the right are not needed
+ * row, rows - which rows of the drawn image it has
  *
  * Returns 0 on success, or a PicoJPEG error code.
  */
 static int
-decode_band_row(const pjpeg_image_info_t *info, unsigned width, unsigned char *dst_band)
+decode_band_row(const pjpeg_image_info_t *info, unsigned width, unsigned row, unsigned rows,
+                unsigned char *dst_band)
 {
     unsigned blocks_x = info->m_MCUWidth >> 3;
     unsigned blocks_y = info->m_MCUHeight >> 3;
+    unsigned block_w = 8 >> x_shift, block_h = 8 >> y_shift;
     int gray = use_gray || info->m_scanType == PJPG_GRAYSCALE;
     unsigned char chroma_flat = 3 << (blocks_x * blocks_y);
-    unsigned px = 0;
+    unsigned px = 0, from_x = 0;
+    unsigned from_y = rows ? y_from[row] / (block_h * blocks_y) * (block_h * blocks_y) : 0;
 
+    if (!rows)
+        width = 0;
     if (gray && !use_gray) {		/* no color in the image */
         memset(gMCUBufCb, 128, sizeof(gMCUBufCb));
         memset(gMCUBufCr, 128, sizeof(gMCUBufCr));
@@ -474,51 +555,98 @@ decode_band_row(const pjpeg_image_info_t *info, unsigned width, unsigned char *d
         if (rc)
             return rc;
 
-        for (unsigned bx = 0; bx < blocks_x && px < width; bx++, px += 8) {
-            unsigned w = width - px < 8 ? width - px : 8;
+        for (unsigned bx = 0; bx < blocks_x && px < width; bx++, from_x += block_w) {
+            const unsigned short *cols = x_from + px;
             unsigned char *dst = dst_band + px;
+            unsigned w = 0, y = 0;
 
-            for (unsigned by = 0; by < blocks_y; by++, dst += width * 8) {
+            while (px < width && x_from[px] < from_x + block_w) {
+                px++;
+                w++;
+            }
+            if (!w)
+                continue;
+
+            for (unsigned by = 0; by < blocks_y; by++) {
                 unsigned block = by * blocks_x + bx;
                 const unsigned char *yp = gMCUBufY + (by << 7) + (bx << 6);
+                unsigned c = ((by * block_h >> 1) << 3) + (bx * block_w >> 1);
+                const unsigned char *cbp = gMCUBufCb + c, *crp = gMCUBufCr + c;
                 int flat = gMCUFlat & (1 << block);
+                int cflat = gray || (gMCUFlat & chroma_flat) == chroma_flat;
+                unsigned from = from_y + by * block_h, h = 0;
 
-                if (use_gray) {
+                while (y + h < rows && y_from[row + y + h] < from + block_h)
+                    h++;
+                if (!h)
+                    continue;
+
+                if (flat && cflat) {
                     unsigned char *d = dst;
 
-                    for (unsigned y = 0; y < 8; y++, d += width, yp += 8) {
-                        if (flat)
-                            memset(d, gray_pixel[*yp], w);
-                        else
-                            for (unsigned x = 0; x < w; x++)
-                                d[x] = gray_pixel[yp[x]];
-                    }
+                    if (use_gray)
+                        *d = gray_pixel[*yp];
+                    else
+                        color_block(yp, gMCUBufCb, gMCUBufCr, 0, 0, 1, d, width, 1, 1);
+                    for (unsigned char pixel = *d, i = 0; i < h; i++, d += width)
+                        memset(d, pixel, w);
+                } else if (!use_gray && w == block_w && h == block_h) {
+                    color_block(yp, cbp, crp, blocks_x > 1, blocks_y > 1,
+                                cflat, dst, width, w, h);
                 } else {
-                    unsigned c = (by << 5) + (bx << 2);
-                    int cflat = gray || (gMCUFlat & chroma_flat) == chroma_flat;
+                    unsigned char *d = dst;
 
-                    if (flat && cflat) {
-                        color_block(yp, gMCUBufCb, gMCUBufCr, 0, 0, 1, dst, width, 1);
-                        for (unsigned y = 0; y < 8; y++)
-                            memset(dst + y * width, *dst, w);
-                    } else
-                        color_block(yp, gMCUBufCb + c, gMCUBufCr + c,
-                                    blocks_x > 1, blocks_y > 1,
-                                    cflat, dst, width, w);
+                    for (unsigned i = 0; i < h; i++, d += width) {
+                        unsigned line = y_from[row + y + i] - from;
+                        const unsigned char *in = yp + (line << 3);
+
+                        if (i && y_from[row + y + i] == y_from[row + y + i - 1])
+                            memcpy(d, d - width, w);
+                        else if (use_gray) {
+                            for (unsigned x = 0; x < w; x++)
+                                d[x] = gray_pixel[in[cols[x] - from_x]];
+                        } else {
+                            /* the columns that are drawn, up to 10 of a block */
+                            unsigned char ys[16], cbs[16], crs[16];
+                            const unsigned char *cb = cbp, *cr = crp;
+
+                            if (!cflat) {
+                                unsigned skip = (blocks_y > 1 ? line >> 1 : line) << 3;
+
+                                cb += skip;
+                                cr += skip;
+                            }
+                            for (unsigned x = 0; x < w; x++) {
+                                unsigned col = cols[x] - from_x;
+
+                                ys[x] = in[col];
+                                if (!cflat) {
+                                    if (blocks_x > 1)
+                                        col >>= 1;
+                                    cbs[x] = cb[col];
+                                    crs[x] = cr[col];
+                                }
+                            }
+                            if (cflat)
+                                color_block(ys, cb, cr, 0, 0, 1, d, width, w, 1);
+                            else
+                                color_block(ys, cbs, crs, 0, 0, 0, d, width, w, 1);
+                        }
+                    }
                 }
+                y += h;
+                dst += h * width;
             }
         }
-        if (px < width && px < (mx + 1) * (unsigned)info->m_MCUWidth)
-            px = (mx + 1) * info->m_MCUWidth;
     }
     return 0;
 }
 
 /*
  * Postprocess one band using its neighbors:
- *  - prev_sm  : previous band (already smoothed), or NULL for first band
+ *  - prev_sm  : previous band (already smoothed) of prev_h rows, 0 for first band
  *  - cur_raw  : raw current band
- *  - next_raw : next band raw (already decoded), or NULL for last band
+ *  - next_raw : next band raw (already decoded) of next_h rows, 0 for last band
  *  Output goes into out_band.
  *
  * Smoothing strength is controlled by "smoothing":
@@ -528,7 +656,7 @@ decode_band_row(const pjpeg_image_info_t *info, unsigned width, unsigned char *d
  *
  * This is not used with smoothing 0 and with use_gray (-g).
  */
-static void smooth_band(unsigned imgw, unsigned band_h,
+static void smooth_band(unsigned imgw, unsigned band_h, unsigned prev_h, unsigned next_h,
 						unsigned row_pitch,
 						const unsigned char *prev_sm,
 						const unsigned char *cur_raw,
@@ -594,10 +722,10 @@ static void smooth_band(unsigned imgw, unsigned band_h,
             if (y + 1 < band_h)
                 counts[cur_raw[idx + row_pitch]] += neigh_w;
 
-            if (prev_sm)
+            if (y < prev_h)
                 counts[prev_sm[idx]] += band_w;
 
-            if (next_raw)
+            if (y < next_h)
                 counts[next_raw[idx]] += band_w;
 
             int best_col = center;
@@ -621,14 +749,39 @@ static void smooth_band(unsigned imgw, unsigned band_h,
 /* ----------------------------------------------------------- */
 /* Renderer                                                    */
 /* ----------------------------------------------------------- */
+
+/*
+ * Bands of 8 to 16 rows are drawn at once, from one or more MCU-rows. Find the end of the one
+ * that starts at a MCU-row and row, returns the MCU-row after it.
+ */
+static unsigned next_band(const pjpeg_image_info_t *info, unsigned mcu_row, unsigned row,
+                          unsigned *end)
+{
+    unsigned first = row, next;
+
+    while (mcu_row < (unsigned)info->m_MCUSPerCol) {
+        next = first_row(info, mcu_row + 1, row);
+        if (next - first > MAX_MCU_H)
+            break;
+        row = next;
+        mcu_row++;
+        if (row - first >= 8)
+            break;
+    }
+    *end = row;
+    return mcu_row;
+}
+
 static int stream_jpeg_and_draw(const char *file, GR_WINDOW_ID wid, GR_GC_ID gc, AREA area)
 {
     static unsigned char buf[3][MAX_ROWBUF];
     unsigned char *smoothed = buf[0], *cur = buf[1], *next = buf[2];
     int smooth = smoothing > 0 && !use_gray;
+    unsigned prev_h = 0, cur_h = 0;             /* rows in smoothed and cur */
+    unsigned mcu_row = 0, row = 0, end, skip_to = 0;
     pjpeg_image_info_t info;
     JPEG_FILE jf;
-    int rc, band_h, first, last;
+    int rc;
 
     jf.fp = fopen(file, "rb");
     if (!jf.fp) {
@@ -641,49 +794,68 @@ static int stream_jpeg_and_draw(const char *file, GR_WINDOW_ID wid, GR_GC_ID gc,
         fclose(jf.fp);
         return -1;
     }
+    pjpeg_set_shrink(x_shift, y_shift);
 
-    /* smoothing uses the bands before and after */
-    band_h = info.m_MCUHeight;
-    first = area.y1 / band_h - smooth;
-    if (first < 0)
-        first = 0;
-    last = (area.y2 - 1) / band_h + smooth;
-    if (last >= info.m_MCUSPerCol)
-        last = info.m_MCUSPerCol - 1;
+    /* skip the bands above the area, but smoothing uses the last of them */
+    for (;;) {
+        unsigned after = next_band(&info, mcu_row, row, &end);
 
-    LOG("JPEG %dx%d MCU %dx%d, area %d,%d-%d,%d bands %d-%d smoothing=%d use_gray=%d use_gray8=%d",
-        info.m_width, info.m_height, info.m_MCUWidth, band_h,
-        area.x1, area.y1, area.x2, area.y2, first, last, smoothing, use_gray, use_gray8);
+        if (end > (unsigned)area.y1 || after >= (unsigned)info.m_MCUSPerCol)
+            break;
+        if (smooth) {
+            unsigned end2;
 
-    for (int band = 0; band <= last; band++) {
+            next_band(&info, after, end, &end2);
+            if (end2 > (unsigned)area.y1)
+                break;
+        }
+        mcu_row = after;
+        row = end;
+    }
+    LOG("JPEG %dx%d MCU %dx%d, drawn %ux%u shift %d,%d, area %d,%d-%d,%d from MCU-row %u smoothing=%d use_gray=%d use_gray8=%d",
+        info.m_width, info.m_height, info.m_MCUWidth, info.m_MCUHeight, image_w, image_h,
+        x_shift, y_shift, area.x1, area.y1, area.x2, area.y2, mcu_row, smoothing, use_gray, use_gray8);
+
+    for ( ; skip_to < mcu_row && !rc; skip_to++)
+        rc = decode_band_row(&info, 0, 0, 0, next);
+
+    while (!rc && mcu_row < (unsigned)info.m_MCUSPerCol) {
+        unsigned after = next_band(&info, mcu_row, row, &end);
+        unsigned h = end - row, r = row;
         unsigned char *tmp;
 
-        rc = decode_band_row(&info, band < first ? 0 : area.x2, next);
+        for ( ; mcu_row < after && !rc; mcu_row++) {
+            unsigned n = first_row(&info, mcu_row + 1, r);
+
+            rc = decode_band_row(&info, area.x2, r, n - r, next + (r - row) * area.x2);
+            r = n;
+        }
         if (rc) {
-            LOG("decode_band_row(%d) rc=%d", band, rc);
+            LOG("decode_band_row(%u) rc=%d", mcu_row - 1, rc);
             break;
         }
-        if (band < first)
-            continue;
 
         if (!smooth)
-            draw_rows(wid, gc, &area, next, area.x2, band * band_h, band_h);
+            draw_rows(wid, gc, &area, next, area.x2, row, h);
         else {
             /* the band before this one can be drawn now, and the last one, too */
-            if (band > first) {
-                smooth_band(area.x2, band_h, area.x2, band > first + 1 ? smoothed : NULL,
-                            cur, next, smoothed);
-                draw_rows(wid, gc, &area, smoothed, area.x2, (band - 1) * band_h, band_h);
+            if (cur_h) {
+                smooth_band(area.x2, cur_h, prev_h, h, area.x2, smoothed, cur, next, smoothed);
+                draw_rows(wid, gc, &area, smoothed, area.x2, row - cur_h, cur_h);
+                prev_h = cur_h;
             }
-            if (band == info.m_MCUSPerCol - 1) {
-                smooth_band(area.x2, band_h, area.x2, band > first ? smoothed : NULL,
-                            next, NULL, smoothed);
-                draw_rows(wid, gc, &area, smoothed, area.x2, band * band_h, band_h);
+            if (mcu_row >= (unsigned)info.m_MCUSPerCol || end >= image_h) {
+                smooth_band(area.x2, h, prev_h, 0, area.x2, smoothed, next, next, smoothed);
+                draw_rows(wid, gc, &area, smoothed, area.x2, row, h);
             }
             tmp = cur;
             cur = next;
             next = tmp;
+            cur_h = h;
         }
+        row = end;
+        if (end >= image_h || row - (smooth ? cur_h : 0) >= (unsigned)area.y2)
+            break;
     }
 
     fclose(jf.fp);
@@ -754,6 +926,7 @@ static void reset_palette(void)
 *  -sN  smoothing level (0..3)
 *  -g   grayscale mode
 *  -m   accepted for compatibility
+*  -f   full size, do not shrink to fit the screen
 *  -8   8-level grayscale palette (only with -g)
 *  filename.jpg
 */
@@ -774,6 +947,8 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "-g")) {
             use_gray = 1;
             LOG("Grayscale mode");
+        } else if (!strcmp(argv[i], "-f")) {
+            full_size = 1;
         } else if (!strcmp(argv[i], "-m")) {
             /* there is only one renderer now */
         } else if (!strcmp(argv[i], "-8")) {
@@ -830,9 +1005,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    GR_SIZE w = (info.m_width  > MAX_WIDTH)  ? MAX_WIDTH  : info.m_width;
-    GR_SIZE h = (info.m_height > MAX_HEIGHT) ? MAX_HEIGHT : info.m_height;
+    fit_image(info.m_width, info.m_height, si.cols, si.rows);
+    GR_SIZE w = image_w;
+    GR_SIZE h = image_h;
     LOG("Window %dx%d", w, h);
+
+    /* at the usual place if there is room */
+    GR_COORD left_margin = LEFT_WINDOW_MARGIN;
+    if (!full_size && left_margin + (int)w + CXFRAME > (int)si.cols) {
+        left_margin = (int)si.cols - (int)w - CXFRAME;
+        if (left_margin < 0)
+            left_margin = 0;
+    }
 
 	/* set title */
 	char title[40];
@@ -844,7 +1028,7 @@ int main(int argc, char **argv)
         GrNewWindowEx(GR_WM_PROPS_APPWINDOW,
                       title,
                       GR_ROOT_WINDOW_ID,
-                      LEFT_WINDOW_MARGIN, 0, w, h,
+                      left_margin, 0, w, h,
                       BLACK);
 
     GrSelectEvents(wid,
