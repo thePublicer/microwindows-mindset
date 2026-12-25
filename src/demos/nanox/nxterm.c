@@ -105,6 +105,7 @@ pid_t   pid;
 short   winw, winh;
 int     termfd;
 int     visualbell;
+int     largefont;              /* don't use the small font */
 int     fgcolor[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11};
 int     bgcolor[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11};
 int     scrolledFlag;           /* set when screen has been scrolled up */
@@ -1781,7 +1782,7 @@ do_special_key_ansi(unsigned char *buffer, int key, int modifier)
 void
 usage(void)
 {
-    GrError("usage: nxterm [-v5] [command]]\n");
+    GrError("usage: nxterm [-5] [-v] [-l] [command]\n");
     exit(1);
 }
 
@@ -1862,6 +1863,11 @@ main(int argc, char **argv)
             argv++;
             break;
 
+        case 'l':
+            largefont = 1;
+            argv++;
+            break;
+
         default:
             usage();
         }
@@ -1907,6 +1913,12 @@ main(int argc, char **argv)
     scrolltop = 0;
     scrollbottom = row;
 
+#if SCREEN_MINDSET
+    /* 320 pixels have room for 79 columns of the small font */
+    if (!largefont && si.cols < 480)
+        regFont = GrCreateFontEx(GR_FONT_SYSTEM_SMALL, 0, 0, NULL);
+    if (!regFont)
+#endif
     regFont = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL);
     /* regFont = GrCreateFontEx(GR_FONT_OEM_FIXED, 0, 0, NULL); */
     /* boldFont = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL); */

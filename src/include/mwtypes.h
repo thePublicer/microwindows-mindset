@@ -38,6 +38,7 @@
 /* builtin font std names*/
 #define MWFONT_SYSTEM_VAR	"System"	/* winFreeSansSerif 11x13 (ansi)*/
 #define MWFONT_SYSTEM_FIXED	"SystemFixed"	/* X6x13 (should be ansi)*/
+#define MWFONT_SYSTEM_SMALL	"SystemSmall"	/* mindset4x8, ELKS on the Mindset only*/
 #define MWFONT_GUI_VAR		"System"	/* deprecated (was "Helvetica")*/
 #define MWFONT_OEM_FIXED	"SystemFixed"	/* deprecated (was "Terminal")*/
 

@@ -61,6 +61,7 @@ static GR_BOOL cursor_visible = GR_FALSE;
 static pid_t pid;
 static int termfd;
 static int visualbell = 0;
+static int largefont;           /* don't use the small font */
 static char *startprogram = NULL;
 static TMT *vt = NULL;
 
@@ -579,8 +580,12 @@ main(int argc, char **argv)
             visualbell = 1;
             argv++;
             break;
+        case 'l':
+            largefont = 1;
+            argv++;
+            break;
         default:
-            fprintf(stderr, "usage: tmterm [-v] [command]\n");
+            fprintf(stderr, "usage: tmterm [-v] [-l] [command]\n");
             exit(1);
         }
     }
@@ -595,6 +600,12 @@ main(int argc, char **argv)
     GrGetScreenInfo(&si);
 
     /* Create font and get metrics */
+#if SCREEN_MINDSET
+    /* 320 pixels have room for 79 columns of the small font */
+    if (!largefont && si.cols < 480)
+        regFont = GrCreateFontEx(GR_FONT_SYSTEM_SMALL, 0, 0, NULL);
+    if (!regFont)
+#endif
     regFont = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL);
     GrGetFontInfo(regFont, &fi);
 

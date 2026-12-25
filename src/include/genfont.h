@@ -8,7 +8,11 @@
  * These routines are screen driver entry points.
  */
 
+#if SCREEN_MINDSET
+#define NUMBER_FONTS	5	/* with the small font*/
+#else
 #define NUMBER_FONTS	4	/* number of compiled-in fonts*/
+#endif
 
 /* entry points*/
 void	gen_setfontproc(MWCOREFONT *pf);

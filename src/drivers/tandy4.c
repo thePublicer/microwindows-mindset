@@ -205,6 +205,9 @@ static void blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
         }
     }
 }
+#if SCREEN_MINDSET
+#define maskblit    mindset_glyph        /* see glyph_mindset.c */
+#else
 /* Text: a 1-bit glyph (16-bit words, most significant bit first, src_pitch bytes per row) to the
  * screen or a memory surface, 1 bits in the foreground colour, 0 bits left alone or in the
  * background colour with usebg. The engine clips the destination before calling (srcx may start
@@ -246,6 +249,7 @@ static void maskblit(PSD p, PMWBLITPARMS gc)
         }
     }
 }
+#endif
 static SUBDRIVER packed4 = {
     drawpixel, readpixel, hline, vline, fillrect, blit,
     0, 0, 0, 0, maskblit               /* BlitCopyMaskMonoWordMSB: core font glyphs */

@@ -49,6 +49,9 @@ MWCOREFONT gen_fonts[NUMBER_FONTS] = {
 /* compiled in fonts*/
 extern MWCFONT font_winFreeSansSerif11x13;	/* new MWFONT_SYSTEM_VAR (was MWFONT_GUI_VAR)*/
 extern MWCFONT font_X6x13;			/* MWFONT_SYSTEM_FIXED (should be ansi)*/
+#if SCREEN_MINDSET
+extern MWCFONT font_mindset4x8;			/* MWFONT_SYSTEM_SMALL*/
+#endif
 /*extern MWCFONT font_winFreeSystem14x16;*/	/* deprecated MWFONT_SYSTEM_VAR*/
 /*extern MWCFONT font_rom8x16;*/		/* deprecated MWFONT_OEM_FIXED*/
 /*extern MWCFONT font_rom8x8, font_X5x7;*/	/* unused*/
@@ -94,7 +97,10 @@ MWCOREFONT gen_fonts[NUMBER_FONTS] = {
 	{&mwfontprocs, 0, 0, 0, 0, MWFONT_SYSTEM_FIXED, &font_X6x13},
 	/* deprecated redirections for the time being*/
 	{&mwfontprocs, 0, 0, 0, 0, "Helvetica",         &font_winFreeSansSerif11x13}, /* redirect*/
-	{&mwfontprocs, 0, 0, 0, 0, "Terminal",          &font_X6x13}	/* redirect*/
+	{&mwfontprocs, 0, 0, 0, 0, "Terminal",          &font_X6x13},	/* redirect*/
+#if SCREEN_MINDSET
+	{&mwfontprocs, 0, 0, 0, 0, MWFONT_SYSTEM_SMALL, &font_mindset4x8}
+#endif
 };
 #endif /* NOFONTS*/
 

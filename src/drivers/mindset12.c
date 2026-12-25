@@ -1,6 +1,7 @@
 /* Mindset 640x400x2 and 640x200x4 modes: packed pixels, leftmost in the highest bits,
  * and rows that follow each other in memory. Memory surfaces are the same.
- * The graphics coprocessor (GCP) fills and copies, see gcp_mindset.c.
+ * The graphics coprocessor (GCP) fills and copies, see gcp_mindset.c. Text is in
+ * glyph_mindset.c.
  */
 #include <string.h>
 #include "device.h"
@@ -24,12 +25,6 @@ static unsigned char bpp;       /* 1 or 2 */
 static unsigned char xshift;    /* pixels per byte: 1 << xshift */
 static unsigned char xmask;     /* pixels per byte - 1 */
 static unsigned char pmask;     /* a pixel in the lowest bits */
-
-/* four 1-bit pixels as 2-bit masks */
-static const unsigned char expand[16] = {
-    0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
-    0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF
-};
 
 /* a byte with all pixels of one color */
 static unsigned char solid(MWPIXELVAL c)
@@ -137,50 +132,9 @@ static void blit(PSD d, MWCOORD dx, MWCOORD dy, MWCOORD w, MWCOORD h,
         }
     }
 }
-/* text, see maskblit in tandy4.c: a destination byte at a time, 8 or 4 pixels */
-static void maskblit(PSD p, PMWBLITPARMS gc)
-{
-    const unsigned char *row = (const unsigned char *)gc->data + gc->src_pitch * (unsigned)gc->srcy;
-    unsigned char fg = solid(gc->fg_pixelval), bg = solid(gc->bg_pixelval);
-    int per = xmask + 1, y;
-
-    for (y = 0; y < gc->height; y++, row += gc->src_pitch) {
-        FARADDR a = pixeladdr(p, gc->dstx, gc->dsty + y);
-        unsigned pos = gc->srcx;                /* next source pixel */
-        int skip = gc->dstx & xmask;            /* pixels left alone in the first byte */
-        int left = gc->width;
-
-        while (left > 0) {
-            const MWIMAGEBITS *s = (const MWIMAGEBITS *)row + (pos >> 4);
-            unsigned k = pos & 15, bits;
-            int n = per - skip;                 /* pixels in this byte */
-            unsigned char mask;
-
-            if (n > left) n = left;
-            bits = (unsigned)s[0] << k;
-            if (k + n > 16) bits |= (unsigned)s[1] >> (16 - k);
-            bits = (bits >> 8) >> skip;         /* 8 pixels from the highest bit */
-            mask = ((0xFF00u >> n) & 0xFF) >> skip;
-            if (bpp == 2) {
-                bits = expand[(bits >> 4) & 15];
-                mask = expand[mask >> 4];
-            }
-            if (gc->usebg)
-                *a = (*a & ~mask) | (((fg & bits) | (bg & ~bits)) & mask);
-            else {
-                mask &= bits;
-                *a = (*a & ~mask) | (fg & mask);
-            }
-            a++;
-            pos += n;
-            left -= n;
-            skip = 0;
-        }
-    }
-}
 static SUBDRIVER packed12 = {
     drawpixel, readpixel, hline, vline, fillrect, blit,
-    0, 0, 0, 0, maskblit
+    0, 0, 0, 0, mindset_glyph
 };
 PSUBDRIVER mindset12_init(PSD p)
 {
