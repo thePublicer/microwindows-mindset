@@ -126,6 +126,7 @@ char   *startprogram;
 int     termtype = ANSI;
 int     bgmode, escstate, curx, cury, curon, curvis;
 int     savx, savy, wrap, style;
+int     wrapnext;               /* last column written, next character wraps */
 int     col, row, colmask = 0x7f, rowmask = 0x7f;
 int     sbufcnt = 0;
 int     sbufx, sbufy;
@@ -502,6 +503,8 @@ esc1(unsigned char c)
         return;
     }
     //now vt52 codes
+    if (c < 'b' || c > 'f')
+        wrapnext = 0;
     switch (c) {
     case 'A':                  /* cursor up */
         hide_cursor();
@@ -911,6 +914,8 @@ esc100(unsigned char c)
         c = 0;
         roundbracket = 0;
     }
+    if (c && c != 'K' && c != 'm' && c != 'n' && c != 'h' && c != 'l')
+        wrapnext = 0;
     switch (c) {
     case 'A':                  /* cursor up */
         if (escvalue1 == 0)
@@ -1210,7 +1215,9 @@ esc0(unsigned char c)
         break;
 
     case 8:                    /* backspace */
+        sflush();
         hide_cursor();
+        wrapnext = 0;
         if (--curx < 0)
             curx = 0;
         pos_xaxis(curx);
@@ -1234,6 +1241,7 @@ esc0(unsigned char c)
 
     case 10:                   /* line feed */
         sflush();
+        wrapnext = 0;
         //have to scroll before moving cursor, so reduce and add again
         if (++cury >= scrollbottom) {
             cury--;
@@ -1246,6 +1254,7 @@ esc0(unsigned char c)
 
     case 13:                   /* carriage return */
         sflush();
+        wrapnext = 0;
         curx = 0;
         pos_xaxis(curx);
         break;
@@ -1260,18 +1269,20 @@ esc0(unsigned char c)
         break;
 
     default:                   /* any printable char */
+        /* wrap only now, as the console does, a full line may be followed by CR LF */
+        if (wrapnext) {
+            wrapnext = 0;
+            curx = 0;
+            if (++cury >= scrollbottom) {
+                vscrollup(1);
+                cury = scrollbottom - 1;
+            }
+        }
         sadd(c);
         if (++curx >= col) {
             sflush();
-            if (!wrap)
-                curx = col - 1;
-            else {
-                curx = 0;
-                if (++cury >= scrollbottom) {
-                    vscrollup(1);
-                    cury = scrollbottom - 1;
-                }
-            }
+            curx = col - 1;
+            wrapnext = wrap;
         }
         break;
     }
@@ -1327,6 +1338,7 @@ init(void)
     curx = savx = 0;
     cury = savy = 0;
     wrap = 1;
+    wrapnext = 0;
     curon = 1;
     curvis = 0;
     escstate = 0;
