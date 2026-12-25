@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "nano-X.h"
 
 #if SCREEN_MINDSET
@@ -23,6 +24,13 @@
 #define	MAPFILE	"/lib/nxworld.map"
 #else
 #define	MAPFILE	"images/demos/nanox/nxworld.map"
+#endif
+#ifndef IDXFILE			/* made from the map file by mkworld.c, not required */
+#if ELKS
+#define	IDXFILE	"/lib/nxworld.idx"
+#else
+#define	IDXFILE	"images/demos/nanox/nxworld.idx"
+#endif
 #endif
 
 #define	SELECTBUTTON	GR_BUTTON_L
@@ -72,6 +80,39 @@ typedef struct {
 #define POINTSize	sizeof(DBPOINT)
 #define PCount		1024		/* number of points to read at once */
 
+
+/*
+ * The index file has an INDEXHDR, a BLOCK for every BLOCKPOINTS points of the map file to
+ * find those in view, and the finished map of the whole world as nlayers bitmaps, each
+ * a LAYER followed by its rows. It is in the byte order of the map file.
+ */
+#define INDEXMAGIC	0x584E
+#define BLOCKPOINTS	128		/* PCount is a multiple */
+#define MAXBLOCKS	256
+
+typedef struct {
+	short	magic;
+	short	nblocks;
+	short	mapsize;	/* low 16 bits of the size of the map file */
+	short	width, height;	/* size of the finished map */
+	short	nlayers;
+} INDEXHDR;
+
+typedef struct {
+	short	latmin, latmax;
+	short	lonmin, lonmax;
+	short	lat, lon;	/* last point */
+	short	color;		/* index in code_colors after the last point */
+} BLOCK;
+
+typedef struct {
+	short	color;		/* index in code_colors */
+	short	x, y, width, height;
+} LAYER;
+
+static	INDEXHDR	indexhdr;	/* magic is 0 if not usable */
+static	BLOCK		blocks[MAXBLOCKS];
+static	DBPOINT		pointbuf[PCount];	/* static to avoid large stack usage*/
 
 /*
  * The following variables are the scaling factors to be used when drawing
@@ -212,6 +253,7 @@ main(int argc, char **argv)
 	GrMapWindow(mapwid);
 
 	mapgc = GrNewGC();
+	GrSetGCUseBackground(mapgc, GR_FALSE);
 	xorgc = GrNewGC();
 	GrSetGCMode(xorgc, GR_MODE_XOR);
 
@@ -684,6 +726,86 @@ lineto(int x, int y)
 }
 
 
+/* read the header and blocks of the index file, once */
+static void
+loadindex(int fh)
+{
+	static GR_BOOL	done;
+	struct stat	st;
+	int		fd, size;
+
+	if (done)
+		return;
+	done = GR_TRUE;
+	fd = open(IDXFILE, O_RDONLY);
+	if (fd < 0)
+		return;
+	if (read(fd, &indexhdr, sizeof(indexhdr)) != sizeof(indexhdr) ||
+	    indexhdr.magic != INDEXMAGIC || indexhdr.nblocks <= 0 ||
+	    indexhdr.nblocks > MAXBLOCKS || fstat(fh, &st) < 0 ||
+	    (short)st.st_size != indexhdr.mapsize ||
+	    (st.st_size / POINTSize + BLOCKPOINTS - 1) / BLOCKPOINTS != indexhdr.nblocks)
+		indexhdr.magic = 0;
+	else {
+		size = indexhdr.nblocks * sizeof(BLOCK);
+		if (read(fd, blocks, size) != size)
+			indexhdr.magic = 0;
+	}
+	close(fd);
+}
+
+/* draw the whole world from the bitmaps in the index file, FALSE if there are none */
+static GR_BOOL
+drawworld(void)
+{
+	LAYER		layer;
+	int		fd, i, n, pitch, rows;
+	GR_BOOL		ok = GR_FALSE;
+
+	if (indexhdr.magic != INDEXMAGIC || zoom != ITOF(1) || Latitude || Longitude ||
+	    indexhdr.width != mapwidth || indexhdr.height != mapheight)
+		return GR_FALSE;
+	fd = open(IDXFILE, O_RDONLY);
+	if (fd < 0)
+		return GR_FALSE;
+	lseek(fd, (long)(sizeof(INDEXHDR) + indexhdr.nblocks * sizeof(BLOCK)), SEEK_SET);
+	for (i = 0; i < indexhdr.nlayers; i++) {
+		if (read(fd, &layer, sizeof(layer)) != sizeof(layer))
+			goto out;
+		GrSetGCForeground(mapgc, code_colors[layer.color]);
+		pitch = GR_BITMAP_SIZE(layer.width, 1) * sizeof(GR_BITMAP);
+		rows = sizeof(pointbuf) / pitch;
+		while (layer.height > 0) {
+			n = MIN(rows, layer.height);
+			if (read(fd, pointbuf, n * pitch) != n * pitch)
+				goto out;
+			GrBitmap(mapwid, mapgc, layer.x, layer.y, layer.width, n,
+				(GR_BITMAP *)pointbuf);
+			layer.y += n;
+			layer.height -= n;
+		}
+	}
+	ok = GR_TRUE;
+out:
+	close(fd);
+	return ok;
+}
+
+/* TRUE if some point of a block may be in view, perhaps wrapped around */
+static GR_BOOL
+blockinview(BLOCK *bp)
+{
+	long	shift;
+
+	if (bp->latmin > yaxis.max || bp->latmax < yaxis.min)
+		return GR_FALSE;
+	for (shift = -360L*60; shift <= 360L*60; shift += 360L*60)
+		if (bp->lonmin + shift <= xaxis.max && bp->lonmax + shift >= xaxis.min)
+			return GR_TRUE;
+	return GR_FALSE;
+}
+
+
 /*
  * Read the database file and draw the world.
  */
@@ -706,7 +828,8 @@ load(char *fn)
 	GR_COLOR	newcolor;
 	int		n;
 	int		fh;
-	static DBPOINT		p[PCount];	/* static to avoid large stack usage*/
+	int		block = 0;
+	BLOCK		*bp;
 
 	oldcolor = -1;
 	was_out = GR_FALSE;
@@ -719,13 +842,52 @@ load(char *fn)
 		exit(1);
 	}
 
+	loadindex(fh);
+	if (drawworld()) {
+		close(fh);
+		return;
+	}
+
 	setaxis(&xaxis, xbound, mapwidth, Longitude, longradius, X_Scale);
 	setaxis(&yaxis, ybound, mapheight, Latitude, latradius, Y_Scale);
 	wrapmin = toshort(-floordiv(HSPAN - Longitude, SCALE));
 	wrapmax = toshort(floordiv(Longitude + HSPAN, SCALE));
 
-	while ((n = read(fh, p, PCount * POINTSize)) > 0) {
-		for (pp = p,pend = p + n/POINTSize; pp < pend; pp++)
+	for (;;) {
+		n = PCount;
+		if (indexhdr.magic == INDEXMAGIC) {
+			/* points are only skipped when the one before is outside, too */
+			n = block;
+			while (was_out && block < indexhdr.nblocks && !blockinview(&blocks[block]))
+				block++;
+			if (block >= indexhdr.nblocks)
+				break;
+			if (block != n) {
+				lseek(fh, (long)block * (BLOCKPOINTS * POINTSize), SEEK_SET);
+				bp = &blocks[block - 1];
+				prevlon = bp->lon;	/* oldlong is kept, as below */
+				prevlat = bp->lat;
+				if (prevlon < wrapmin)
+					prevlon += 360*60;
+				else if (prevlon > wrapmax)
+					prevlon -= 360*60;
+				newcolor = code_colors[bp->color];
+				if (newcolor != oldcolor) {
+					flushlines();
+					oldcolor = newcolor;
+					GrSetGCForeground(mapgc, oldcolor);
+				}
+			}
+			/* read the blocks in view that follow, too */
+			n = 0;
+			do {
+				block++;
+				n += BLOCKPOINTS;
+			} while (n < PCount && block < indexhdr.nblocks && blockinview(&blocks[block]));
+		}
+		if ((n = read(fh, pointbuf, n * POINTSize)) <= 0)
+			break;
+		for (pp = pointbuf,pend = pointbuf + n/POINTSize; pp < pend; pp++)
 		{
 			DBPOINT_CONVERT(pp);
 			lon = pp->Lon;
