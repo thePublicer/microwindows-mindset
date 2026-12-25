@@ -7,6 +7,10 @@
  * environ var    default   allowed
  * MODE           320x200   320x200 (16 colors), 640x200 (4 colors),
  *                          640x400 (2 colors, interlaced)
+ * GENLOCK        not set   any: show external video as the desktop
+ *
+ * With GENLOCK, one color is only used for the video: dark magenta of 16 colors and blue
+ * of 4. With 2 colors all black is video.
  *
  * This driver is based on the Tandy driver, scr_tandy.c, and shares its drawing
  * routines in tandy4.c. The mode has the same packed pixels, high nibble first,
@@ -42,6 +46,7 @@ static void MINDSET_getscreeninfo(PSD psd, PMWSCREENINFO psi);
 static void MINDSET_setpalette(PSD psd, int first, int count, MWPALENTRY *pal);
 
 unsigned int tandy_screen_segment;	/* used by tandy4.c */
+int mindset_videopixel = -1;		/* color that shows external video*/
 static int console_fd;			/* console locked for graphics*/
 
 /* Memory surfaces have packed pixels like the screen, in rows of whole dwords.*/
@@ -148,6 +153,9 @@ MINDSET_open(PSD psd)
 		psd->data_format = MWIF_PAL4;
 	}
 
+	if (getenv("GENLOCK"))
+		mindset_videopixel = psd->bpp == 4 ? 5 : psd->bpp - 1;
+
 	setmode(newmode);
 	if (mindset_dispmode() != dispmode) {
 		MINDSET_close(psd);
@@ -221,6 +229,11 @@ MINDSET_setpalette(PSD psd, int first, int count, MWPALENTRY *pal)
 		if (r > level) hw[i] |= 0x4000;
 		if (g > level) hw[i] |= 0x2000;
 		if (b > level) hw[i] |= 0x1000;
+		if (i != mindset_videopixel) hw[i] |= MINDSET_OPAQUE;
 	}
-	mindset_loadpalette(hw, psd->ncolors);
+	if (mindset_videopixel >= 0) {
+		mindset_loadpalette(hw, psd->ncolors, mindset_videopixel);
+		mindset_genlock();
+	} else
+		mindset_loadpalette(hw, psd->ncolors, 0);
 }

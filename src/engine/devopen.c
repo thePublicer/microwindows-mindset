@@ -304,6 +304,11 @@ GdFindNearestColor(MWPALENTRY *pal, int size, MWCOLORVAL cr)
 	g = GREENVALUE(cr);
 	b = BLUEVALUE(cr);
 	for(rgb=pal; diff && rgb < &pal[size]; ++rgb) {
+#if SCREEN_MINDSET
+		/* nothing else gets the color of the video, but with 2 colors black has to*/
+		if (pal == gr_palette && rgb - pal == mindset_videopixel && size > 2)
+			continue;
+#endif
 		R = rgb->r - r;
 		G = rgb->g - g;
 		B = rgb->b - b;
@@ -391,12 +396,16 @@ GdFindColor(PSD psd, MWCOLORVAL c)
 	/* search palette for closest match*/
 #if SCREEN_MINDSET
 	{
-		MWPIXELVAL pixel = GdFindNearestColor(gr_palette, (int)psd->ncolors, c);
+		MWPIXELVAL pixel;
+
+		if (c == MWVIDEO && mindset_videopixel >= 0)
+			return mindset_videopixel;
+		pixel = GdFindNearestColor(gr_palette, (int)psd->ncolors, c);
 
 		/* with 2 or 4 colors, don't let bright red, green or blue become black*/
 		if (pixel == 0 && psd->ncolors <= 4 &&
 		    (REDVALUE(c) > 192 || GREENVALUE(c) > 192 || BLUEVALUE(c) > 192))
-			pixel = 1;
+			pixel = mindset_videopixel == 1 ? 2 : 1;
 		return pixel;
 	}
 #else

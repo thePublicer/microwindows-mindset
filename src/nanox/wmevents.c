@@ -33,6 +33,11 @@ void wm_init(void)
 		/* Set new root window background color*/
 		props.flags = GR_WM_FLAGS_BACKGROUND;
 		props.background = GrGetSysColor(GR_COLOR_DESKTOP);
+#if SCREEN_MINDSET
+		extern int mindset_videopixel;		/* >= 0 with GENLOCK set*/
+		if (mindset_videopixel >= 0)
+			props.background = MWVIDEO;
+#endif
 		GrSetWMProperties(GR_ROOT_WINDOW_ID, &props);
 	}
 #if NANOWM

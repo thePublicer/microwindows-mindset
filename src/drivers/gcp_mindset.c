@@ -41,12 +41,15 @@
 #define DISP_MODE       0x0F00
 #define REG_COLOR       1               /* palette index, and the border afterwards */
 #define REG_PALETTE     4
+#define REG_SYNC        5               /* read and written */
+#define SYNC_GENLOCK    0x0200
 
 /* BIOS flags in the segment at 40h */
 #define BIOS_CHANGED    0x12
 #define PALETTE_CHANGED 0x02            /* display interrupt will load the BIOS's palette */
 #define BIOS_DISPLAY    0x15
 #define DISPLAY_TV      0x4000
+#define DISPLAY_GENLOCK 0x0200          /* loaded into REG_SYNC when the BIOS sets it */
 
 typedef volatile unsigned int __far *FARWORD;
 
@@ -203,11 +206,11 @@ unsigned int mindset_dispmode(void)
     return inport(DISP_CTRL) & DISP_MODE;
 }
 /*
- * Load the palette, count colors in the format of the graphics BIOS. The border is color 0.
- * With fewer than 16 colors only entries 0, 4, 8 and 12 are used, or 0 and 4, and entry 15 is
+ * Load the palette, count colors in the format of the graphics BIOS, and the color of the
+ * border. With fewer than 16 colors only entries 0, 4, 8 and 12 are used, or 0 and 4, and entry 15 is
  * the border.
  */
-void mindset_loadpalette(const unsigned int *colors, int ncolors)
+void mindset_loadpalette(const unsigned int *colors, int ncolors, int border)
 {
     volatile unsigned char __far *changed = (volatile unsigned char __far *)MK_FP(0x40, BIOS_CHANGED);
     int tv = *(FARWORD)MK_FP(0x40, BIOS_DISPLAY) & DISPLAY_TV;
@@ -223,7 +226,7 @@ void mindset_loadpalette(const unsigned int *colors, int ncolors)
         else if (ncolors == 2)
             v = colors[i == 4];
         else
-            v = colors[(i & 3) ? 0 : i >> 2];
+            v = colors[(i & 3) ? border : i >> 2];
         if (!tv)                        /* 4 bits for a monitor take the place of the low ones */
             v = (((v << 4) | (v >> 12)) & ~0x0200) | (v & 0x0200);
         entry[i] = swap(v);
@@ -242,7 +245,29 @@ void mindset_loadpalette(const unsigned int *colors, int ncolors)
     for (i = 0; i < 16; i++)            /* the index advances by itself */
         outport(DISP_DATA, entry[i]);
     outport(DISP_CTRL, v | REG_COLOR);
-    outport(DISP_DATA, ncolors == 16 ? 0 : swap(15));
+    outport(DISP_DATA, swap(ncolors == 16 ? border : 15));
+    outport(DISP_CTRL, ctrl);
+    __asm__ volatile ("sti");
+}
+/*
+ * Lock the display to the external video, which shows through the colors without
+ * MINDSET_OPAQUE. The kernel ends it with the graphics mode.
+ */
+void mindset_genlock(void)
+{
+    unsigned int ctrl, v;
+
+    __asm__ volatile (
+        "cli\n\t"                       /* the display interrupt uses these, too */
+        "push %%es\n\t"
+        "mov %0, %%es\n\t"
+        "orw %1, %%es:(%2)\n\t"
+        "pop %%es"
+        : : "a"(0x40), "i"(DISPLAY_GENLOCK), "b"(BIOS_DISPLAY) : "cc", "memory");
+    ctrl = inport(DISP_CTRL);
+    outport(DISP_CTRL, (ctrl & 0xEF88) | (REG_SYNC << 4) | REG_SYNC);
+    v = inport(DISP_DATA);
+    outport(DISP_DATA, v | SYNC_GENLOCK);
     outport(DISP_CTRL, ctrl);
     __asm__ volatile ("sti");
 }

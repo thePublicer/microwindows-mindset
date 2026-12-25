@@ -209,6 +209,9 @@ int		GdGetPalette(PSD psd,int first, int count, MWPALENTRY *palette);
 MWCOLORVAL GdGetColorRGB(PSD psd, MWPIXELVAL pixel);
 MWPIXELVAL GdFindColor(PSD psd, MWCOLORVAL c);
 MWPIXELVAL GdFindNearestColor(MWPALENTRY *pal, int size, MWCOLORVAL cr);
+#if SCREEN_MINDSET
+extern int mindset_videopixel;	/* color of external video or -1, see scr_mindset.c*/
+#endif
 int		GdCaptureScreen(PSD psd, char *pathname);	/* debug only*/
 void	GdPrintBitmap(PMWBLITPARMS gc, int SSZ);	/* debug only*/
 void	GdGetScreenInfo(PSD psd,PMWSCREENINFO psi);

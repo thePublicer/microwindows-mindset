@@ -1360,6 +1360,7 @@ typedef struct {
 #define CYAN		MWRGB( 0  , 128, 128 )
 #define RED			MWRGB( 128, 0  , 0   )
 #define MAGENTA		MWRGB( 128, 0  , 128 )
+#define MWVIDEO		MWRGB( 129, 0  , 129 )	/* external video on the Mindset*/
 #define BROWN		MWRGB( 128, 64 , 0   )
 #define LTGRAY		MWRGB( 192, 192, 192 )
 #define GRAY		MWRGB( 128, 128, 128 )
