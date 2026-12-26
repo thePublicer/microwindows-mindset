@@ -8,6 +8,9 @@ For creating GUIs, the Nuklear immediate mode GUI, Win32 builtin controls,
 and TinyWidget's controls based on Nano-X are included.
 FLTK can be used with the X11 compability library NX11.
 
+**This fork adds the Mindset II**, a 1986 computer with an 80186 CPU and a graphics chip,
+on the `mindset-port` branch. See [Nano-X on the Mindset](#nano-x-on-the-mindset).
+
 This is a slightly outdated overview of the system:
 
 ![Architecture](/screenshots/Architecture-Microwindows.png)
@@ -22,6 +25,35 @@ The Nano-X API and the Win32 APIs are used to write applications.
 To provide close X11 compatibility the NX11 library
 can be built on top of the Nano-X API, which allows X11 applications to be linked
 and run without recompilation.  The FLTK GUI toolkit runs based on NX11.
+
+## Nano-X on the Mindset
+
+Nano-X runs on the Mindset II under [ELKS](https://github.com/thePublicer/elks-mindset-t2k),
+a small Linux for 16-bit computers. It needs 512K of memory, so it doesn't fit in a
+Mindset M1001 with 256K.
+
+- 320x200 with 16 colors, 640x200 with 4 colors or 640x400 in black and white
+- The graphics chip fills areas, scrolls and moves windows
+- Mindset mouse, and genlock to show live video as the desktop
+- Terminals, a clock, Tetris, Landmine, a world map, a calculator, an editor and a JPEG viewer
+
+It is built together with ELKS, whose `buildext.sh` script downloads this repository. The
+steps are in [Building for the Mindset](https://github.com/thePublicer/elks-mindset-t2k#building-for-the-mindset),
+and [mindset.txt](https://github.com/thePublicer/elks-mindset-t2k/blob/mindset-port/Documentation/text/mindset.txt)
+describes how to use it.
+
+To build only Nano-X again after a change, with ELKS already built and its `env.sh` loaded:
+
+```bash
+cd extapps/microwindows/src
+CONFIG_HW_MINDSET=y make -f Makefile.elks
+```
+
+Then `make image` in the ELKS folder puts it on the floppy image. The Mindset's screen and
+mouse drivers are the files with `mindset` in their name in [src/drivers](src/drivers).
+
+The port has been tested on the [Mindset_Rust](https://github.com/thePublicer/Mindset_Rust)
+emulator only, not on a real Mindset yet.
 
 ## Areas where Microwindows can be used are:
 
